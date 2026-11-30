@@ -51,7 +51,7 @@ def gemini(model,method,payload):
  try:
   with urlopen(req,timeout=90) as r: return json.load(r)
  except HTTPError as e:
-  raise RuntimeError('Gemini API HTTP '+str(e.code)) from None
+  raise RuntimeError('Gemini API HTTP '+str(e.code)+' - '+e.read().decode('utf-8', errors='replace')) from None
 def embed(texts,query=False):
  model=embedding_model()
  if provider()=='openai':
