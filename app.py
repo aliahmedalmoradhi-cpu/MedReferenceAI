@@ -5,7 +5,9 @@ from urllib.error import HTTPError
 from functools import wraps
 from datetime import date
 import numpy as np
-import fitz
+import pymupdf as fitz
+import hashlib
+from urllib.error import URLError
 import stripe
 from dotenv import load_dotenv
 from flask import Flask, request, session, jsonify, render_template, abort, redirect
@@ -44,17 +46,40 @@ def provider():
  p=os.getenv('AI_PROVIDER','gemini').lower().strip()
  if p not in ('gemini','openai'): raise ValueError('Invalid AI_PROVIDER')
  return p
+def embedding_backend():
+ mode=os.getenv('EMBEDDING_PROVIDER','local').strip().lower()
+ if mode not in ('local','gemini','openai'): raise ValueError('Invalid EMBEDDING_PROVIDER')
+ return mode
 def embedding_model():
- return os.getenv('GEMINI_EMBED_MODEL','gemini-embedding-001') if provider()=='gemini' else 'text-embedding-3-small'
+ return {'local':'hashed-lexical-v1','gemini':os.getenv('GEMINI_EMBED_MODEL','gemini-embedding-001').removeprefix('models/'),'openai':'text-embedding-3-small'}[embedding_backend()]
+def embedding_tag(): return embedding_backend()+':'+embedding_model()
+class AIServiceError(Exception): pass
 def gemini(model,method,payload):
- req=Request('https://generativelanguage.googleapis.com/v1beta/models/'+model+':'+method,data=json.dumps(payload).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
+ key=os.getenv('GEMINI_API_KEY','').strip()
+ if not key or key.startswith(('Bearer ','ya29.')):
+  raise AIServiceError('Set GEMINI_API_KEY to a valid Google AI Studio API key, not an access token.')
+ model=model.strip().removeprefix('models/')
+ if not re.fullmatch(r'[A-Za-z0-9._-]+',model): raise AIServiceError('Invalid Gemini model name.')
+ req=Request('https://generativelanguage.googleapis.com/v1beta/models/'+model+':'+method,data=json.dumps(payload).encode(),headers={'x-goog-api-key':key,'Content-Type':'application/json'},method='POST')
  try:
-  with urlopen(req,timeout=90) as r: return json.load(r)
+  with urlopen(req,timeout=25) as r: return json.load(r)
  except HTTPError as e:
-  raise RuntimeError('Gemini API HTTP '+str(e.code)+' - '+e.read().decode('utf-8', errors='replace')) from None
+  if e.code in (400,401,403):
+   try: reason=json.loads(e.read()).get('error',{}).get('details',[]); reasons={d.get('reason') for d in reason if isinstance(d,dict)}
+   except Exception: reasons=set()
+   if e.code==401 or reasons.intersection({'API_KEY_INVALID','ACCESS_TOKEN_TYPE_UNSUPPORTED'}): raise AIServiceError('Gemini authentication failed. Check GEMINI_API_KEY in Render.') from None
+  raise AIServiceError(f'Gemini request failed (HTTP {e.code}); check model, permissions and quota.') from None
+ except (URLError,TimeoutError): raise AIServiceError('Gemini connection timed out or is unavailable.') from None
+def local_vector(text):
+ v=np.zeros(4096,dtype=np.float32)
+ for word in re.findall(r'[^\W_]+',text.casefold()):
+  i=int.from_bytes(hashlib.blake2b(word.encode(),digest_size=8).digest(),'little')%len(v)
+  v[i]+=1
+ return np.log1p(v)
 def embed(texts,query=False):
  model=embedding_model()
- if provider()=='openai':
+ if embedding_backend()=='local': return [local_vector(t) for t in texts]
+ if embedding_backend()=='openai':
   values=[x.embedding for x in client().embeddings.create(model=model,input=texts).data]
  else:
   result=gemini(model,'batchEmbedContents',{'requests':[{'model':'models/'+model,'content':{'parts':[{'text':t}]},'taskType':'RETRIEVAL_QUERY' if query else 'RETRIEVAL_DOCUMENT','outputDimensionality':768} for t in texts]})
@@ -66,7 +91,7 @@ def generate(prompt,payload):
  if provider()=='openai':
   response=client().chat.completions.create(model=os.getenv('OPENAI_MODEL','gpt-4.1-mini'),messages=[{'role':'system','content':prompt},{'role':'user','content':payload}],response_format={'type':'json_object'},max_tokens=1800)
   return response.choices[0].message.content
- response=gemini(os.getenv('GEMINI_MODEL','gemini-3.8-flash'),'generateContent',{'systemInstruction':{'parts':[{'text':prompt}]},'contents':[{'role':'user','parts':[{'text':payload}]}],'generationConfig':{'responseMimeType':'application/json','maxOutputTokens':4096}})
+ response=gemini(os.getenv('GEMINI_MODEL','gemini-2.5-flash'),'generateContent',{'systemInstruction':{'parts':[{'text':prompt}]},'contents':[{'role':'user','parts':[{'text':payload}]}],'generationConfig':{'responseMimeType':'application/json','maxOutputTokens':4096}})
  return ''.join(p.get('text','') for p in response['candidates'][0]['content']['parts'] if not p.get('thought'))
 @app.get('/')
 def home(): return render_template('index.html')
@@ -106,7 +131,7 @@ def upload(u):
  with db() as c:
   bid=c.execute('INSERT INTO books(title) VALUES(?)',(title,)).lastrowid
   for j in range(0,len(parts),64):
-   batch=parts[j:j+64]; vectors=embed([t for _,t in batch]); c.executemany('INSERT INTO chunks(book,page,body,vec,embedding_model) VALUES(?,?,?,?,?)',[(bid,p,t,v.tobytes(),provider()+':'+embedding_model()) for (p,t),v in zip(batch,vectors)])
+   batch=parts[j:j+64]; vectors=embed([t for _,t in batch]); c.executemany('INSERT INTO chunks(book,page,body,vec,embedding_model) VALUES(?,?,?,?,?)',[(bid,p,t,v.tobytes(),embedding_tag()) for (p,t),v in zip(batch,vectors)])
  return jsonify(ok=True,chunks=len(parts))
 @app.delete('/api/books/<int:bid>')
 @auth(True)
@@ -127,7 +152,7 @@ def ask(u):
   if row and row['n'] >= (200 if u['paid'] or u['admin'] else 5): abort(429)
   c.execute('INSERT INTO usage VALUES(?,?,1) ON CONFLICT(user,day) DO UPDATE SET n=n+1',(u['id'],day))
  with db() as c:
-  sql='SELECT chunks.*,books.title FROM chunks JOIN books ON books.id=chunks.book'; tag=provider()+':'+embedding_model(); rows=c.execute(sql+' WHERE embedding_model=? AND book=?',(tag,int(d['book']))) if d.get('book') else c.execute(sql+' WHERE embedding_model=?',(tag,))
+  sql='SELECT chunks.*,books.title FROM chunks JOIN books ON books.id=chunks.book'; tag=embedding_tag(); rows=c.execute(sql+' WHERE embedding_model=? AND book=?',(tag,int(d['book']))) if d.get('book') else c.execute(sql+' WHERE embedding_model=?',(tag,))
   import heapq
   v=embed([q],query=True)[0]; norm=np.linalg.norm(v)
   def scored():
@@ -135,7 +160,7 @@ def ask(u):
     x=np.frombuffer(r['vec'],dtype=np.float32)
     if x.shape!=v.shape: continue
     score=float(np.dot(v,x)/(norm*np.linalg.norm(x)+1e-9)); yield (score,r['id'],r)
-  hits=[r for score,_,r in heapq.nlargest(8,scored()) if score>=0.25]
+  hits=[r for score,_,r in heapq.nlargest(8,scored()) if score>=(0.08 if embedding_backend()=='local' else 0.25)]
  result={'answer':fallback,'sources':[]}
  if hits:
   passages=[{'id':i+1,'text':r['body']} for i,r in enumerate(hits)]
@@ -175,6 +200,9 @@ def webhook():
    current=stripe.Subscription.retrieve(obj['id']); paid=int(current.status in ('active','trialing'))
    with db() as c: c.execute('UPDATE users SET paid=?,customer=?,subscription=? WHERE id=?',(paid,obj['customer'],obj['id'],int(uid)))
  return '',200
+@app.errorhandler(AIServiceError)
+def ai_error(e):
+ app.logger.warning("AI service: %s",e); return jsonify(error=str(e)),503
 @app.errorhandler(Exception)
 def errors(e):
  from werkzeug.exceptions import HTTPException
