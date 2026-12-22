@@ -208,15 +208,37 @@ def gemini_request(model: str, method: str, payload: dict) -> dict:
         headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
         method="POST",
     )
-    try:
-        with urlopen(req, timeout=35) as response:
-            return json.load(response)
-    except HTTPError as exc:
-        if exc.code in (401, 403):
-            raise AIServiceError("Gemini authentication or permission failed. Check the API key in Render.") from None
-        raise AIServiceError(f"Gemini request failed (HTTP {exc.code}). Check model and quota.") from None
-    except (URLError, TimeoutError):
-        raise AIServiceError("Gemini connection timed out or is unavailable.") from None
+    # Retry explicit transient responses only. Never log prompt, key or raw response.
+    started = time.monotonic()
+    for attempt in range(3):
+        try:
+            with urlopen(req, timeout=35) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            code = exc.code
+            wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+            exc.close()
+            if code in (500, 502, 503, 504):
+                delay = 2 ** attempt + secrets.randbelow(250) / 1000
+                if wait:
+                    delay = max(delay, int(wait)) if wait.isascii() and wait.isdigit() and len(wait)<5 else 60
+                if attempt < 2 and time.monotonic() - started + delay < 12:
+                    app.logger.warning("Gemini HTTP %d, retry %d/2", code, attempt+1)
+                    time.sleep(delay)
+                    continue
+                raise AIServiceError(
+                    f"Gemini غير متاح مؤقتًا ({code}). انتظر دقيقة ثم حاول مجددًا. / Temporarily unavailable."
+                ) from None
+            message = {
+                400: "طلب Gemini غير صالح. راجع إعدادات النموذج والمفتاح.",
+                401: "تعذّر التحقق من مفتاح Gemini.",
+                403: "تحقق من صلاحية الوصول إلى نموذج Gemini.",
+                404: "راجع اسم النموذج في GEMINI_MODEL وتوفّره.",
+                429: "تم بلوغ حد طلبات Gemini. راجع الحصة ومعدل الطلبات في AI Studio.",
+            }.get(code, "تعذّر تنفيذ الطلب لدى Gemini.")
+            raise AIServiceError(f"Gemini HTTP {code} — {message}") from None
+        except (URLError, TimeoutError, OSError, ValueError):
+            raise AIServiceError("تعذّر الاتصال بخدمة Gemini أو قراءة ردّها. حاول لاحقاً.") from None
 
 
 def local_vector(text: str) -> np.ndarray:
@@ -961,7 +983,7 @@ html[lang="en"] nav small {
 <div id="home">
 <div id="cover">
 <svg aria-hidden="true" viewBox="0 0 160 84" width="132"><path d="M0 45h30l10-13 10 13h12l12-36 14 66 12-30h14l10-9 9 9h27" stroke="#79e0ce" stroke-width="2.7" fill="none" stroke-linejoin="round"/></svg>
-<span class="eyebrow">MEDREFERENCE / 04</span>
+<span class="eyebrow">MEDREFERENCE / 04.2</span>
 <strong data-ar="مساحة البحث الطبي" data-en="Medical workspace"></strong>
 <p id="counts"></p></div>
 <h2 data-ar="أدوات البحث" data-en="Research tools"></h2>
@@ -988,6 +1010,11 @@ html[lang="en"] nav small {
 <div id="verify" class="hidden"><p class="muted" data-ar="اختر إجابة لمقارنة اقتباساتها بصفحات ملف PDF الأصلي. تطابق النص لا يضمن صحة الاستنتاج الطبي." data-en="Compare each quote with the original PDF. Matching text does not establish clinical accuracy."></p><select id="records" aria-label="Saved answers"></select><div id="evidence"></div></div>
 <form id="ask" class="stack">
 <div class="field"><label for="output" data-ar="لغة الإجابة" data-en="Output language"></label><select id="output"><option value="ar">العربية</option><option value="en">English</option></select></div>
+<div id="rangeBox" class="field hidden">
+<label for="pdfPages" data-ar="صفحات PDF (اختياري)" data-en="PDF pages (optional)"></label>
+<input type="text" dir="ltr" id="pdfPages" maxlength="14" placeholder="12–14">
+<small class="muted" data-ar="اتركه فارغاً للبحث في المرجع. أو حدّد صفحة أو حتى 5 صفحات متتالية حسب عدّاد PDF." data-en="Leave blank to search the book, or select up to 5 consecutive PDF pages."></small>
+</div>
 <div id="slideOptions" class="field hidden"><label for="count" data-ar="الحد الأعلى للشرائح مع العنوان (5–40)" data-en="Maximum slides including title (5–40)"></label><input id="count" type="number" min="5" max="40" value="20" required><small class="muted" data-ar="قد يكون العدد أقل حسب الأدلة المتاحة." data-en="The actual count depends on available evidence."></small></div>
 <div class="field"><label for="question" data-ar="السؤال أو الموضوع" data-en="Question or topic">السؤال أو الموضوع</label><textarea id="question" required maxlength="6000" placeholder="e.g. Management of acute severe ulcerative colitis"></textarea></div>
 <button id="send" type="submit" data-ar="إرسال" data-en="Send">إرسال</button>
@@ -1138,6 +1165,12 @@ html[lang="en"] nav small {
     const answer = document.createElement("div");
     answer.className = "message";
     answer.textContent = result.answer || text[lang].noAnswer;
+    if (result.pages?.length) {
+      const note=document.createElement("p");
+      note.className="small";
+      note.textContent=(lang==="ar"?"صفحات PDF التي بُحثت مقاطعها للتلخيص":"PDF pages sent for summarization")+" · "+result.pages.join(", ");
+      answer.append(note);
+    }
     for (const [i, source] of (result.sources || []).entries()) {
       const details = document.createElement("details");
       details.className = "source";
@@ -1229,7 +1262,7 @@ html[lang="en"] nav small {
     $("manage").classList.toggle("hidden", !book);
     $("manage").open = false;
   }
-  $("books").onchange = selected;
+  $("books").onchange = () => { $("pdfPages").value=""; selected(); };
   function openTool(id, fromHistory = false) {
     if (!fromHistory && id !== mode && location.hash !== "#" + id)
       history.pushState(null, "", "#" + id);
@@ -1275,6 +1308,7 @@ html[lang="en"] nav small {
       $(k).classList.toggle("hidden", mode !== k);
     for (const k of ["ask", "newChat"]) $(k).classList.toggle("hidden", !task);
     $("picker").classList.toggle("hidden", i > 3);
+    $("rangeBox").classList.toggle("hidden", mode !== "summary");
     $("slideOptions").classList.toggle("hidden", i !== 2);
     $("count").disabled = i !== 2;
     $("question").placeholder =
@@ -1397,6 +1431,7 @@ html[lang="en"] nav small {
     location.replace("/");
   });
   $("newChat").onclick = () => {
+    $("pdfPages").value = "";
     drafts[mode] = "";
     $("question").value = "";
     $("messages").replaceChildren();
@@ -1416,6 +1451,7 @@ html[lang="en"] nav small {
         lang: $("output").value,
         book: $("books").value,
         mode: task,
+        pages: task==="summary" ? $("pdfPages").value.trim() : "",
         count: Number($("count").value),
       });
       if (mode === task) {
@@ -1712,9 +1748,21 @@ def ask_reference(user_row):
     book_id = int(book_value)
     tag = embedding_tag()
     with db() as conn:
-        book = conn.execute("SELECT id,title FROM books WHERE id=%s", (book_id,)).fetchone()
+        book = conn.execute("SELECT id,title,pages FROM books WHERE id=%s", (book_id,)).fetchone()
         if not book:
             return jsonify(error="Reference not found / المرجع غير موجود"), 404
+        scope = ""
+        params = [tag, book_id]
+        pages = data.get("pages", "") if mode=="summary" else ""
+        if pages:
+            match = re.fullmatch(r"\s*(\d{1,4})(?:\s*[-–—]\s*(\d{1,4}))?\s*", str(pages))
+            if not match:
+                return jsonify(error="أدخل رقم صفحة PDF أو نطاقًا مثل 12-14"),400
+            lo, hi = int(match[1]), int(match[2] or match[1])
+            if not (1 <= lo <= hi <= book["pages"] and hi-lo < 5):
+                return jsonify(error=f"اختر حتى 5 صفحات متتالية بين 1 و{book['pages']} / Invalid PDF pages"),400
+            scope = " AND chunks.page BETWEEN %s AND %s"
+            params.extend([lo, hi])
         indexed = conn.execute(
             "SELECT 1 FROM chunks WHERE book=%s AND embedding_model=%s LIMIT 1", (book_id, tag)
         ).fetchone()
@@ -1730,10 +1778,73 @@ def ask_reference(user_row):
             return jsonify(error=f"تم الوصول إلى الحد اليومي ({quota}) / Daily limit reached"),429
         rows = conn.execute(
             "SELECT chunks.*,books.title FROM chunks JOIN books ON books.id=chunks.book "
-            "WHERE chunks.embedding_model=%s AND chunks.book=%s",
-            (tag, book_id),
+            "WHERE chunks.embedding_model=%s AND chunks.book=%s" + scope + " ORDER BY chunks.page,chunks.id",
+            params,
         ).fetchall()
 
+    try:
+        return answer_from_reference(user_row, rows, book, question, language, fallback, mode, limit, bool(scope))
+    except AIServiceError:
+        # Reverse only this application's reservation, even if the day changed.
+        with db() as conn:
+            conn.execute("UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
+                         (user_row["id"], day))
+        raise
+
+
+def original_quote(body, quote):
+    # Preserve all non-whitespace characters, including units, signs and decimals.
+    if not isinstance(quote,str) or len(" ".join(quote.split())) < 20:
+        return None
+    if quote in body:
+        return quote
+    pieces = list(re.finditer(r"\S+",body))
+    plain = " ".join(p[0] for p in pieces)
+    target = " ".join(quote.split())
+    start = plain.find(target)
+    if start < 0:
+        return None
+    offsets=[]
+    for p in pieces:
+        if offsets:
+            offsets.append(p.start()-1)
+        offsets.extend(range(p.start(),p.end()))
+    return body[offsets[start]:offsets[start+len(target)-1]+1]
+
+
+def summary_hits(question, rows, scored, scoped):
+    def words(t):
+        t = re.sub(r"(?<=\w)-[ \t]*\r?\n(?=\w)", "", t.casefold().replace("\u00ad",""))
+        return re.findall(r"[^\W_]+",t)
+    q = words(question)
+    if not q:
+        return []
+    phrase = " "+" ".join(q)+" "
+    terms = set(q)
+    scores={i:v for v,i,_ in scored}
+    ranks=[]
+    for i,r in enumerate(rows):
+        tokens=words(r["body"])
+        direct=phrase in " "+" ".join(tokens)+" "
+        coverage=len(terms.intersection(tokens))/len(terms)
+        vec=scores.get(r["id"],0)
+        if direct or coverage>=0.6 or (embedding_backend()!="local" and vec>=0.25):
+            ranks.append((4*direct+coverage+vec,-i))
+    selected=set()
+    # Read context beyond a heading, while keeping each PDF page independently cited.
+    for _,neg in sorted(ranks,reverse=True)[:6]:
+        i=-neg
+        for j in (i,i+1,i+2,i-1):
+            if 0<=j<len(rows) and abs(rows[j]["page"]-rows[i]["page"])<=1 and len(selected)<16:
+                selected.add(j)
+    if scoped:
+        for i in range(min(16,len(rows))):
+            if len(selected)<16:
+                selected.add(i)
+    return [rows[i] for i in sorted(selected)]
+
+
+def answer_from_reference(user_row, rows, book, question, language, fallback, mode, limit, scoped=False):
     query_vector = embed([question], query=True)[0]
     query_norm = np.linalg.norm(query_vector)
     scored: list[tuple[float, int, dict]] = []
@@ -1749,6 +1860,12 @@ def ask_reference(user_row):
     threshold = 0.08 if embedding_backend() == "local" else 0.25
     hits = [row for score, _, row in heapq.nlargest(8, scored) if score >= threshold]
 
+    ar = language=="Arabic"
+    if mode=="summary":
+        hits=summary_hits(question,rows,scored,scoped)
+        if not hits:
+            fallback = ("لا توجد مقاطع نصية مفهرسة مطابقة. حدّد صفحات PDF وتأكد أن النص قابل للنسخ." if ar else
+                        "No matching indexed text. Select the PDF pages and check that the text is selectable.")
     result = {
         "answer": fallback,
         "sources": [],
@@ -1768,15 +1885,25 @@ def ask_reference(user_row):
             "If evidence is insufficient, return an empty claims array."
         )
         if mode == "summary":
-            prompt += " Create a concise structured topic summary from the retrieved passages only. State the coverage limitations."
+            result["pages"]=sorted({r["page"] for r in hits})
+            prompt += (" Provide up to 6 independent concise summary points about the requested topic only. "
+                       "Keep necessary qualifiers and exceptions in the same point. Each text must stand alone. "
+                       "Include no unsupported introduction. Each quote must copy 20-400 consecutive characters "
+                       "in the original language, retaining punctuation and spacing. Do not join excerpts. "
+                       "Use a numeric source id from passages, not a page number. Return only JSON.")
         elif mode == "slides":
             prompt += f" Create up to {limit-1} concise slide-ready points from the retrieved passages only. Do not invent a slide count or unsupported content."
         response_text = generate(prompt, json.dumps({"question": question, "passages": passages}, ensure_ascii=False))
         try:
             parsed = json.loads(response_text)
-            claims = parsed.get("claims", []) if isinstance(parsed, dict) else []
+            claims = parsed.get("claims") if isinstance(parsed,dict) else None
         except (json.JSONDecodeError, TypeError):
-            claims = []
+            claims = None
+        if mode=="summary":
+            if not isinstance(claims,list):
+                raise AIServiceError("تعذّرت قراءة صيغة الملخص. جرّب نطاق صفحات أصغر. / Invalid summary format.")
+            result["answer"] = ("استُرجعت مقاطع لكن لم تتوفر نقاط مدعومة. حدّد صفحات الموضوع بدقة." if ar else
+                                "Text retrieved, but no supported points returned. Select the relevant PDF pages.")
         if isinstance(claims, list) and claims:
             validated_claims: list[str] = []
             validated_sources: list[dict] = []
@@ -1784,10 +1911,17 @@ def ask_reference(user_row):
             for claim in (claims[:limit-1] if mode == "slides" else claims):
                 if not isinstance(claim, dict):
                     valid = False
+                    if mode=="summary":
+                        continue
                     break
                 source_index = claim.get("source")
                 quote = claim.get("quote")
                 text = claim.get("text")
+                if mode=="summary":
+                    if isinstance(source_index,str) and re.fullmatch(r"[0-9]{1,2}",source_index):
+                        source_index=int(source_index)
+                    if type(source_index) is int and 1<=source_index<=len(hits):
+                        quote=original_quote(hits[source_index-1]["body"],quote)
                 if (
                     type(source_index) is not int or not 1 <= source_index <= len(hits)
                     or not isinstance(quote, str) or len(quote) < 20
@@ -1795,6 +1929,8 @@ def ask_reference(user_row):
                     or not isinstance(text, str) or not text.strip() or len(text) > 1800
                 ):
                     valid = False
+                    if mode=="summary":
+                        continue
                     break
                 source_row = hits[source_index - 1]
                 validated_sources.append({
@@ -1803,9 +1939,19 @@ def ask_reference(user_row):
                     "quote": quote,
                 })
                 validated_claims.append(f"{text.strip()} [{len(validated_sources)}]")
-            if valid and validated_claims:
+            if mode=="summary" and not valid:
+                result["answer"]=("لم تتطابق الاقتباسات مع نص الصفحات، فلم يُعرض ملخص غير موثّق." if ar else
+                                  "Quotes could not be matched to the retrieved text. No verified summary to display.")
+            if (valid or mode=="summary") and validated_claims:
+                notice=""
+                if mode=="summary":
+                    notice=("ملخص جزئي من المقاطع المسترجعة. راجع سياق الاقتباسات في الأصل." if ar else
+                            "Partial summary from retrieved passages. Review the original context.")
+                    if not valid:
+                        notice+=(" حُذفت نقاط لم تتطابق اقتباساتها." if ar else " Unmatched points omitted.")
+                    notice+="\n\n"
                 result.update(
-                    answer="\n\n".join(validated_claims),
+                    answer=notice+"\n\n".join(validated_claims),
                     sources=validated_sources,
                     points=validated_claims,
                     evidence_status="quotes-verified",
