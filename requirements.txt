@@ -5,4 +5,4 @@ PyMuPDF>=1.25,<2
 numpy>=1.26,<3
 python-dotenv>=1,<2
 gunicorn>=23,<24
-stripe>=11,<16
+python-pptx>=1.0,<2
