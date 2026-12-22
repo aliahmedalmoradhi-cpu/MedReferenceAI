@@ -12,7 +12,7 @@ import json
 import os
 import re
 import secrets
-import sqlite3
+
 import time
 from datetime import date, timedelta
 from contextlib import contextmanager
@@ -44,7 +44,7 @@ if not SECRET_KEY:
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
 app.config.update(
-    MAX_CONTENT_LENGTH=50 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=51 * 1024 * 1024,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "1" if os.getenv("RENDER") else "0") == "1",
@@ -53,119 +53,79 @@ app.config.update(
 )
 csrf = CSRFProtect(app)
 
-DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = DATA_DIR / "app.db"
+# The connection URI is copied unchanged from Supabase. The password can
+# be supplied separately so reserved URI characters are handled correctly.
+from urllib.parse import quote
+import psycopg
+from psycopg.rows import dict_row
+import zlib
 
+DB_URI = os.environ.get("DATABASE_URL", "").strip()
+if not DB_URI.startswith(("postgres://", "postgresql://")):
+    raise RuntimeError("Set DATABASE_URL to the PostgreSQL Session pooler URI.")
+if "[YOUR-PASSWORD]" in DB_URI or "[YOUR-DATABASE-PASSWORD]" in DB_URI:
+    password = os.environ.get("DB_PASSWORD")
+    if not password:
+        raise RuntimeError("Set DB_PASSWORD in the server environment.")
+    DB_URI = re.sub(r"\[YOUR-(?:DATABASE-)?PASSWORD\]", quote(password, safe=""), DB_URI)
+    del password
+
+app.config["SESSION_COOKIE_NAME"] = "medref_pg_v4"
 
 @contextmanager
 def db():
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=30000")
     try:
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+        connection = psycopg.connect(DB_URI, sslmode="require", connect_timeout=12,
+                                     row_factory=dict_row, prepare_threshold=None)
+    except (psycopg.Error, ValueError):
+        raise RuntimeError("Database unavailable. Check the pooler URI and password.") from None
+    with connection:
+        connection.execute("SET LOCAL search_path TO pg_catalog, medref_private")
+        yield connection
 
 
-def initialize_database() -> None:
+def initialize_database():
+    # Do not expose these tables via the Supabase public Data API.
     with db() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY,
-                email TEXT UNIQUE,
-                password TEXT,
-                admin INTEGER DEFAULT 0,
-                paid INTEGER DEFAULT 0,
-                customer TEXT,
-                subscription TEXT
-            );
-            CREATE TABLE IF NOT EXISTS books (
-                id INTEGER PRIMARY KEY,
-                title TEXT
-            );
-            CREATE TABLE IF NOT EXISTS chunks (
-                id INTEGER PRIMARY KEY,
-                book INTEGER,
-                page INTEGER,
-                body TEXT,
-                vec BLOB
-            );
-            CREATE TABLE IF NOT EXISTS chats (
-                id INTEGER PRIMARY KEY,
-                user INTEGER,
-                question TEXT,
-                answer TEXT
-            );
-            CREATE TABLE IF NOT EXISTS usage (
-                user INTEGER,
-                day TEXT,
-                n INTEGER,
-                PRIMARY KEY(user, day)
-            );
-            CREATE TABLE IF NOT EXISTS auth_attempts (
-                bucket TEXT PRIMARY KEY,
-                n INTEGER NOT NULL,
-                until INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS admin_resets (
-                token_hash TEXT PRIMARY KEY
-            );
-            CREATE INDEX IF NOT EXISTS idx_chats_user ON chats(user, id DESC);
-            """
-        )
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(chunks)")}
-        if "embedding_model" not in columns:
-            conn.execute(
-                "ALTER TABLE chunks ADD COLUMN embedding_model TEXT DEFAULT 'openai:text-embedding-3-small'"
-            )
-        # Older releases added the embedding_model column with an OpenAI
-        # default even when the stored vectors were local/Gemini. Recover the
-        # provider tag from the known vector byte lengths without changing data.
-        conn.execute(
-            "UPDATE chunks SET embedding_model='local:hashed-lexical-v1' "
-            "WHERE embedding_model='openai:text-embedding-3-small' AND length(vec)=16384"
-        )
-        conn.execute(
-            "UPDATE chunks SET embedding_model='gemini:gemini-embedding-001' "
-            "WHERE embedding_model='openai:text-embedding-3-small' AND length(vec)=3072"
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_book_model ON chunks(book, embedding_model)")
-        reset_columns = {row[1] for row in conn.execute("PRAGMA table_info(admin_resets)")}
-        if "used_at" not in reset_columns:
-            conn.execute("ALTER TABLE admin_resets ADD COLUMN used_at INTEGER")
-
-        # Create or recover the administrator only when an explicit one-time
-        # reset token is supplied through the hosting dashboard.
+        conn.execute("SELECT pg_advisory_xact_lock(81032594)")
+        conn.execute("""
+            CREATE SCHEMA IF NOT EXISTS medref_private;
+            REVOKE ALL ON SCHEMA medref_private FROM PUBLIC;
+            SET LOCAL search_path TO medref_private;
+            CREATE TABLE IF NOT EXISTS users(
+              id bigserial PRIMARY KEY,email text UNIQUE NOT NULL,password text NOT NULL,
+              admin int NOT NULL DEFAULT 0, paid int NOT NULL DEFAULT 0,
+              generation int NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS books(
+              id bigserial PRIMARY KEY,title text NOT NULL,digest text UNIQUE NOT NULL,
+              pdf bytea NOT NULL,pages int NOT NULL,created timestamptz DEFAULT now());
+            CREATE TABLE IF NOT EXISTS chunks(
+              id bigserial PRIMARY KEY,book bigint REFERENCES books ON DELETE CASCADE,
+              page int NOT NULL,body text NOT NULL,vec bytea NOT NULL,embedding_model text NOT NULL);
+            CREATE INDEX IF NOT EXISTS chunks_by_book ON chunks(book,embedding_model);
+            CREATE TABLE IF NOT EXISTS chats(
+              id bigserial PRIMARY KEY,owner_id bigint REFERENCES users ON DELETE CASCADE,
+              question text NOT NULL,answer text NOT NULL,created timestamptz DEFAULT now());
+            CREATE INDEX IF NOT EXISTS personal_history ON chats(owner_id,id DESC);
+            CREATE TABLE IF NOT EXISTS usage(
+              owner_id bigint REFERENCES users ON DELETE CASCADE,day date,n int,PRIMARY KEY(owner_id,day));
+            CREATE TABLE IF NOT EXISTS auth_attempts(bucket text PRIMARY KEY,n int,until bigint);
+            CREATE TABLE IF NOT EXISTS admin_resets(token_hash text PRIMARY KEY,used_at bigint);
+            REVOKE ALL ON ALL TABLES IN SCHEMA medref_private FROM PUBLIC;
+        """)
         admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
         admin_password = os.getenv("ADMIN_PASSWORD", "")
         reset_token = os.getenv("ADMIN_RESET_TOKEN", "")
-        if admin_email and admin_password:
-            conn.execute(
-                "INSERT OR IGNORE INTO users(email,password,admin) VALUES(?,?,1)",
-                (admin_email, generate_password_hash(admin_password)),
-            )
-            if reset_token and len(reset_token) >= 24 and len(admin_password) >= 12:
-                token_hash = hashlib.sha256(reset_token.encode("utf-8")).hexdigest()
-                already_used = conn.execute(
-                    "SELECT 1 FROM admin_resets WHERE token_hash=?", (token_hash,)
-                ).fetchone()
-                if not already_used:
-                    conn.execute(
-                        "UPDATE users SET password=?, admin=1 WHERE email=?",
-                        (generate_password_hash(admin_password), admin_email),
-                    )
-                    conn.execute(
-                        "INSERT INTO admin_resets(token_hash,used_at) VALUES(?,?)",
-                        (token_hash, int(time.time())),
-                    )
+        if not admin_email or not 10 <= len(admin_password) <= 128:
+            raise RuntimeError("Set ADMIN_EMAIL and ADMIN_PASSWORD (10–128 characters).")
+        conn.execute("INSERT INTO users(email,password,admin) VALUES(%s,%s,1) ON CONFLICT(email) DO NOTHING",
+                     (admin_email, generate_password_hash(admin_password)))
+        if len(reset_token) >= 24 and len(admin_password) >= 12:
+            used = conn.execute("INSERT INTO admin_resets VALUES(%s,%s) ON CONFLICT DO NOTHING RETURNING used_at",
+                                (hashlib.sha256(reset_token.encode()).hexdigest(),int(time.time()))).fetchone()
+            if used:
+                conn.execute("UPDATE users SET password=%s,admin=1,generation=generation+1 WHERE email=%s",
+                             (generate_password_hash(admin_password),admin_email))
 
 
 initialize_database()
@@ -180,7 +140,7 @@ def current_user():
     if not user_id:
         return None
     with db() as conn:
-        return conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        return conn.execute("SELECT * FROM users WHERE id=%s AND generation=%s", (user_id,session.get("gen"))).fetchone()
 
 
 def require_auth(admin: bool = False):
@@ -238,7 +198,7 @@ def openai_client() -> OpenAI:
 def gemini_request(model: str, method: str, payload: dict) -> dict:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key or api_key.startswith(("Bearer ", "ya29.")):
-        raise AIServiceError("A valid Google AI Studio GEMINI_API_KEY is not configured.")
+        raise AIServiceError("أضف مفتاح Gemini في Render ثم أعد النشر. / GEMINI_API_KEY is not configured.")
     model = model.strip().removeprefix("models/")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", model):
         raise AIServiceError("Invalid Gemini model name.")
@@ -315,7 +275,7 @@ def generate(prompt: str, payload: str) -> str:
             raise AIServiceError("The AI provider returned an empty response.")
         return content
     response = gemini_request(
-        os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         "generateContent",
         {
             "systemInstruction": {"parts": [{"text": prompt}]},
@@ -340,9 +300,648 @@ HTML = r"""<!doctype html>
 <meta name="csrf-token" content="{{ csrf_token() }}"><meta name="theme-color" content="#103b4a">
 <title>MedReference AI</title>
 <style>
-:root{color-scheme:light;--bg:#edf4f5;--panel:#fff;--ink:#17343e;--muted:#607780;--accent:#087d78;--line:#d7e3e5;--nav:#103b4a;--shadow:0 10px 32px #103b4a12}
-body.dark{color-scheme:dark;--bg:#10232b;--panel:#18343d;--ink:#e9f4f4;--muted:#adc0c5;--accent:#27aaa2;--line:#38525b;--nav:#0b2934;--shadow:0 10px 32px #0003}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,-apple-system,"Segoe UI",sans-serif}button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-radius:11px;padding:12px 16px;background:var(--accent);color:white;min-height:44px;font-weight:650}button:disabled{opacity:.55;cursor:wait}input,textarea,select{width:100%;border:1px solid var(--line);border-radius:11px;padding:13px;background:var(--panel);color:var(--ink);min-height:46px}textarea{min-height:120px;resize:vertical}header{background:var(--nav);color:#fff;padding:15px max(18px,calc((100vw - 1180px)/2));display:flex;justify-content:space-between;align-items:center;gap:12px;box-shadow:var(--shadow)}.brand{font-size:19px;font-weight:800;letter-spacing:.2px}.head-actions{display:flex;gap:8px}.head-actions button{background:#ffffff18;border:1px solid #ffffff30;padding:8px 12px;min-height:38px}main{max-width:1180px;margin:auto;padding:22px 16px 50px}.card{background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);padding:24px}.auth-card{max-width:480px;margin:7vh auto}.auth-card h1{font-size:clamp(25px,5vw,35px);line-height:1.35;margin:0 0 8px}.muted{color:var(--muted);line-height:1.65}.stack{display:grid;gap:12px}.workspace{display:grid;grid-template-columns:290px minmax(0,1fr);gap:18px}.sidebar,.content{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px;min-width:0;box-shadow:var(--shadow)}.sidebar{align-self:start}.content h1{margin-top:0}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row>*{min-width:0}.spacer{flex:1}.small{font-size:13px;color:var(--muted)}.status{margin:14px 0;padding:12px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--line);border-inline-start:4px solid var(--accent);white-space:pre-wrap;overflow-wrap:anywhere}.status:empty{display:none}.history{display:grid;gap:7px;max-height:280px;overflow:auto;margin:10px 0}.history button{background:var(--bg);color:var(--ink);text-align:start;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.message{padding:15px;margin:12px 0;border:1px solid var(--line);border-radius:13px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}.question{background:var(--bg);font-weight:650}.source{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}.source summary{cursor:pointer;color:var(--accent);font-weight:700}.source p{font-size:14px;color:var(--muted);white-space:pre-wrap}.warning{background:#fff5df;color:#6b4c0a;border:1px solid #efd9a2;padding:12px;border-radius:10px;line-height:1.6}.dark .warning{background:#42351a;color:#ffe6a6;border-color:#6c5729}.section-title{font-size:15px;margin:18px 0 8px}.download{display:inline-block;margin-top:12px;color:var(--accent);font-weight:750}.danger{background:#a53a3a}.secondary{background:var(--bg);color:var(--ink);border:1px solid var(--line)}.hidden{display:none!important}label{font-weight:650}.field{display:grid;gap:7px}hr{border:0;border-top:1px solid var(--line);margin:16px 0}.brand-mark{display:inline-grid;place-items:center;background:#ffffff18;border-radius:12px;width:35px;height:35px;margin-inline-end:8px}.empty{padding:20px;color:var(--muted);text-align:center;border:1px dashed var(--line);border-radius:12px}.footer-note{font-size:12px;color:var(--muted);margin-top:20px;line-height:1.6}@media(max-width:760px){main{padding:14px 10px 35px}.workspace{grid-template-columns:1fr}.sidebar{order:2}.content{order:1}.card{padding:20px}.auth-card{margin:5vh auto}.sidebar{padding:14px}}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #57b8b5;outline-offset:2px}
+:root {
+  color-scheme: light;
+  --bg: #edf4f5;
+  --panel: #fff;
+  --ink: #17343e;
+  --muted: #607780;
+  --accent: #087d78;
+  --line: #d7e3e5;
+  --nav: #103b4a;
+  --shadow: 0 10px 32px #103b4a12;
+}
+body.dark {
+  color-scheme: dark;
+  --bg: #10232b;
+  --panel: #18343d;
+  --ink: #e9f4f4;
+  --muted: #adc0c5;
+  --accent: #27aaa2;
+  --line: #38525b;
+  --nav: #0b2934;
+  --shadow: 0 10px 32px #0003;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    16px system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+  border: 0;
+  border-radius: 11px;
+  padding: 12px 16px;
+  background: var(--accent);
+  color: white;
+  min-height: 44px;
+  font-weight: 650;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+input,
+textarea,
+select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 13px;
+  background: var(--panel);
+  color: var(--ink);
+  min-height: 46px;
+}
+textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+header {
+  background: var(--nav);
+  color: #fff;
+  padding: 15px max(18px, calc((100vw - 1180px) / 2));
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  box-shadow: var(--shadow);
+}
+.brand {
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+.head-actions {
+  display: flex;
+  gap: 8px;
+}
+.head-actions button {
+  background: #ffffff18;
+  border: 1px solid #ffffff30;
+  padding: 8px 12px;
+  min-height: 38px;
+}
+main {
+  max-width: 1180px;
+  margin: auto;
+  padding: 22px 16px 50px;
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  padding: 24px;
+}
+.auth-card {
+  max-width: 480px;
+  margin: 7vh auto;
+}
+.auth-card h1 {
+  font-size: clamp(25px, 5vw, 35px);
+  line-height: 1.35;
+  margin: 0 0 8px;
+}
+.muted {
+  color: var(--muted);
+  line-height: 1.65;
+}
+.stack {
+  display: grid;
+  gap: 12px;
+}
+.workspace {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  gap: 18px;
+}
+.sidebar,
+.content {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 18px;
+  min-width: 0;
+  box-shadow: var(--shadow);
+}
+.sidebar {
+  align-self: start;
+}
+.content h1 {
+  margin-top: 0;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.row > * {
+  min-width: 0;
+}
+.spacer {
+  flex: 1;
+}
+.small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.status {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-inline-start: 4px solid var(--accent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.status:empty {
+  display: none;
+}
+.history {
+  display: grid;
+  gap: 7px;
+  max-height: 280px;
+  overflow: auto;
+  margin: 10px 0;
+}
+.history button {
+  background: var(--bg);
+  color: var(--ink);
+  text-align: start;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.message {
+  padding: 15px;
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.question {
+  background: var(--bg);
+  font-weight: 650;
+}
+.source {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.source summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 700;
+}
+.source p {
+  font-size: 14px;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+.warning {
+  background: #fff5df;
+  color: #6b4c0a;
+  border: 1px solid #efd9a2;
+  padding: 12px;
+  border-radius: 10px;
+  line-height: 1.6;
+}
+.dark .warning {
+  background: #42351a;
+  color: #ffe6a6;
+  border-color: #6c5729;
+}
+.section-title {
+  font-size: 15px;
+  margin: 18px 0 8px;
+}
+.download {
+  display: inline-block;
+  margin-top: 12px;
+  color: var(--accent);
+  font-weight: 750;
+}
+.danger {
+  background: #a53a3a;
+}
+.secondary {
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.hidden {
+  display: none !important;
+}
+label {
+  font-weight: 650;
+}
+.field {
+  display: grid;
+  gap: 7px;
+}
+hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 16px 0;
+}
+.brand-mark {
+  display: inline-grid;
+  place-items: center;
+  background: #ffffff18;
+  border-radius: 12px;
+  width: 35px;
+  height: 35px;
+  margin-inline-end: 8px;
+}
+.empty {
+  padding: 20px;
+  color: var(--muted);
+  text-align: center;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+.footer-note {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 20px;
+  line-height: 1.6;
+}
+@media (max-width: 760px) {
+  main {
+    padding: 14px 10px 35px;
+  }
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+  .sidebar {
+    order: 2;
+  }
+  .content {
+    order: 1;
+  }
+  .card {
+    padding: 20px;
+  }
+  .auth-card {
+    margin: 5vh auto;
+  }
+  .sidebar {
+    padding: 14px;
+  }
+}
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 3px solid #57b8b5;
+  outline-offset: 2px;
+}
+main {
+  max-width: 880px;
+}
+.workspace {
+  display: block;
+}
+.workspace nav {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 16px 0;
+}
+nav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  text-align: start;
+  padding: 14px;
+  box-shadow: var(--shadow);
+}
+nav button[aria-pressed="true"] {
+  background: #087a76;
+  color: white;
+  border-color: transparent;
+}
+nav svg {
+  width: 23px;
+  height: 23px;
+  flex: none;
+}
+nav small {
+  font-weight: 400;
+  opacity: 0.83;
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.content h1 {
+  font-size: 23px;
+  margin-bottom: 14px;
+}
+.content {
+  overflow-wrap: anywhere;
+}
+.workspace select {
+  margin: 8px 0 14px;
+}
+.history {
+  max-height: none;
+}
+.history button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workspace .row {
+  margin-top: 10px;
+}
+#account {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+#messages:empty {
+  display: none;
+}
+#status {
+  position: sticky;
+  bottom: 8px;
+  z-index: 3;
+  box-shadow: var(--shadow);
+}
+.source summary {
+  cursor: pointer;
+}
+.status {
+  max-height: 30vh;
+  overflow: auto;
+}
+#cover {
+  padding: 18px 20px;
+  background: linear-gradient(115deg, #103b4a, #096d6d);
+  color: white;
+  border-radius: 16px;
+}
+#cover strong {
+  font-size: 22px;
+}
+#cover p {
+  margin: 5px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+nav button:hover {
+  border-color: var(--accent);
+}
+@media (max-width: 650px) {
+  .workspace nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  nav button {
+    font-size: 14px;
+    padding: 12px 9px;
+    gap: 7px;
+  }
+  nav svg {
+    width: 20px;
+  }
+  header {
+    padding: 12px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    font-size: 16px;
+  }
+  .content {
+    padding: 15px;
+  }
+  .head-actions button {
+    font-size: 14px;
+    padding: 7px;
+  }
+  .workspace .row {
+    flex-wrap: wrap;
+  }
+}
+:root {
+  --bg: #f3f7f9;
+  --ink: #123447;
+  --line: #dfe9ed;
+  --accent: #00796f;
+  --nav: #0c2f44;
+}
+main {
+  max-width: 930px;
+}
+#cover {
+  position: relative;
+  overflow: hidden;
+  padding: 26px;
+  background: linear-gradient(116deg, #0a716e, #0c354c 88%);
+  box-shadow: 0 8px 25px #0e414618;
+}
+#cover svg {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 25%;
+  opacity: 0.7;
+  width: 30%;
+}
+#cover strong {
+  display: block;
+  font-size: clamp(20px, 4vw, 29px);
+  margin: 7px 0;
+}
+.eyebrow {
+  font: 600 10px system-ui;
+  letter-spacing: 2px;
+  color: #99e6dd;
+}
+#cover p {
+  color: #d2f6ee;
+  white-space: pre-wrap;
+}
+#home h2 {
+  font-size: 17px;
+  margin: 21px 2px 11px;
+}
+.workspace nav {
+  margin: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 13px;
+}
+nav .tool {
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: 5px;
+  padding: 19px;
+  border-radius: 18px;
+  transition: transform 0.2s;
+  min-width: 0;
+}
+.tool:hover {
+  transform: translateY(-2px);
+}
+nav .tool svg {
+  padding: 10px;
+  width: 46px;
+  height: 46px;
+  background: #daf5ed;
+  color: #057365;
+  border-radius: 14px;
+  margin-bottom: 7px;
+}
+.tool:nth-child(2) svg {
+  background: #e5effe;
+  color: #325d9d;
+}
+.tool:nth-child(3) svg {
+  background: #eee9ff;
+  color: #6147a6;
+}
+#resources .tool:first-child svg {
+  background: #fff0db;
+  color: #99571b;
+}
+#resources .tool:last-child svg {
+  background: #def5f7;
+  color: #00607a;
+}
+nav small {
+  margin: 0;
+  color: var(--muted);
+  opacity: 1;
+  font-size: 13px;
+}
+html[lang="en"] nav small {
+  display: none;
+}
+#back {
+  margin: 0 0 12px;
+}
+#manage {
+  margin-top: 24px;
+  color: #ae4949;
+}
+#manage summary {
+  cursor: pointer;
+}
+#goRefs {
+  margin: 0 0 16px;
+}
+#newChat {
+  margin-top: 14px;
+}
+#filter {
+  margin-bottom: 6px;
+}
+#history button {
+  padding: 17px;
+  border-radius: 12px;
+}
+#workspace > .row {
+  margin: 22px 0 0;
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+}
+#account {
+  font-weight: 500;
+  direction: ltr;
+  color: var(--muted);
+}
+#workspace > .row button {
+  padding: 7px 15px;
+  font-size: 14px;
+}
+#status:not(:empty) {
+  outline: 1px solid var(--accent);
+}
+#upload input {
+  min-width: 0;
+}
+#upload {
+  grid-template-columns: minmax(0, 1fr);
+}
+#file {
+  border: 1px dashed var(--accent);
+  font-size: 14px;
+}
+#file::file-selector-button {
+  border: none;
+  background: var(--bg);
+  color: var(--ink);
+  padding: 10px;
+  border-radius: 9px;
+}
+@media (max-width: 650px) {
+  main {
+    padding: 16px 14px;
+  }
+  #cover {
+    padding: 19px;
+  }
+  #cover svg {
+    width: 26%;
+  }
+  .workspace nav {
+    gap: 7px;
+  }
+  nav .tool {
+    padding: 14px 4px;
+    justify-items: center;
+    text-align: center;
+    font-size: 14px;
+    gap: 4px;
+    border-radius: 14px;
+  }
+  nav .tool svg {
+    width: 42px;
+    height: 42px;
+    margin-bottom: 4px;
+  }
+  nav small {
+    font-size: 11px;
+    line-height: 1.35;
+  }
+  #home h2 {
+    font-size: 16px;
+  }
+  #account {
+    max-width: 72%;
+  }
+}
+@media (max-width: 350px) {
+  nav .tool {
+    font-size: 12px;
+  }
+  nav small {
+    font-size: 10px;
+  }
+  #cover svg {
+    opacity: 0.25;
+  }
+}
 </style></head>
 <body>
 <header><div class="brand"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
@@ -359,52 +958,525 @@ body.dark{color-scheme:dark;--bg:#10232b;--panel:#18343d;--ink:#e9f4f4;--muted:#
 <p id="registrationNote" class="small"></p>
 </form></section>
 <section id="workspace" class="workspace hidden">
-<aside class="sidebar">
-<div class="row"><strong id="account"></strong><span class="spacer"></span><button id="logout" class="secondary" data-ar="خروج" data-en="Sign out">خروج</button></div>
-<button id="newChat" class="secondary" style="width:100%;margin-top:12px" data-ar="محادثة جديدة" data-en="New chat">محادثة جديدة</button>
-<div class="section-title" data-ar="المرجع الطبي" data-en="Medical reference">المرجع الطبي</div>
-<select id="books"><option value="">اختر المرجع / Select reference</option></select>
-<div id="admin" class="hidden">
-<hr><div class="section-title">Admin · Reference library</div>
-<form id="upload" class="stack"><input name="title" maxlength="200" required placeholder="Reference title"><input name="pdf" type="file" accept="application/pdf" required><button type="submit" data-ar="رفع وفهرسة PDF" data-en="Upload and index PDF">رفع وفهرسة PDF</button></form>
-<button id="deleteBook" class="danger" style="width:100%;margin-top:8px" data-ar="حذف المرجع المحدد" data-en="Delete selected reference">حذف المرجع المحدد</button>
+<div id="home">
+<div id="cover">
+<svg aria-hidden="true" viewBox="0 0 160 84" width="132"><path d="M0 45h30l10-13 10 13h12l12-36 14 66 12-30h14l10-9 9 9h27" stroke="#79e0ce" stroke-width="2.7" fill="none" stroke-linejoin="round"/></svg>
+<span class="eyebrow">MEDREFERENCE / 04</span>
+<strong data-ar="مساحة البحث الطبي" data-en="Medical workspace"></strong>
+<p id="counts"></p></div>
+<h2 data-ar="أدوات البحث" data-en="Research tools"></h2>
+<nav id="tools" aria-label="Research"></nav>
+<h2 data-ar="المكتبة والمصادر" data-en="Library and sources"></h2>
+<nav id="resources" aria-label="Resources"></nav>
 </div>
-<div class="section-title" data-ar="المحادثات السابقة" data-en="Recent history">المحادثات السابقة</div><div id="history" class="history"></div>
-<p class="footer-note" data-ar="الملخصات والعروض تستند إلى المقاطع المسترجعة فقط، وليست مراجعة شاملة للكتاب." data-en="Summaries and presentations use retrieved passages only; they are not exhaustive reviews of the full book.">الملخصات والعروض تستند إلى المقاطع المسترجعة فقط، وليست مراجعة شاملة للكتاب.</p>
-</aside>
+<div id="inside" class="hidden">
+<button id="back" class="secondary" data-ar="→  الرئيسية" data-en="←  Home"></button>
 <article class="content">
-<h1 data-ar="المساعد الطبي" data-en="Medical assistant">المساعد الطبي</h1>
-<p class="muted" data-ar="اختر مرجعاً واحداً، ثم اطرح سؤالاً أو اطلب تلخيصاً أو مسودة عرض تقديمي." data-en="Choose one reference, then ask a question, request a summary, or draft a presentation.">اختر مرجعاً واحداً، ثم اطرح سؤالاً أو اطلب تلخيصاً أو مسودة عرض تقديمي.</p>
-<div id="messages" aria-live="polite"><div class="empty" data-ar="اختر مرجعاً من القائمة وابدأ بسؤالك." data-en="Choose a reference and start your question.">اختر مرجعاً من القائمة وابدأ بسؤالك.</div></div>
+<h1 id="heading"></h1>
+<div id="picker"><label for="books" data-ar="المرجع الطبي" data-en="Medical reference"></label>
+<select id="books"></select><button type="button" class="secondary hidden" id="goRefs" data-ar="عرض مكتبة المراجع" data-en="View references"></button></div>
+<div id="refs" class="hidden">
+<p class="muted" id="refInfo"></p>
+<div id="admin" class="hidden">
+<a class="download hidden" id="original" data-ar="تنزيل النسخة الأصلية PDF" data-en="Download original PDF"></a>
+<hr><div class="section-title"><span data-ar="إضافة مرجع PDF نصّي" data-en="Add searchable PDF"></span></div>
+<form id="upload" class="stack"><label data-ar="اسم المرجع والطبعة" data-en="Title and edition" for="title"></label><input id="title" name="title" maxlength="200" required placeholder="Davidson · 24th edition"><label for="file" data-ar="ملف PDF نصّي حتى 50 ميجابايت" data-en="Searchable PDF up to 50 MB"></label><input id="file" name="pdf" type="file" accept="application/pdf" required><button type="submit" data-ar="رفع وفهرسة PDF" data-en="Upload and index PDF">رفع وفهرسة PDF</button></form>
+<details id="manage"><summary data-ar="إدارة المرجع المحدد" data-en="Manage selected book"></summary><button id="deleteBook" class="danger" style="width:100%;margin-top:8px" data-ar="حذف المرجع المحدد" data-en="Delete selected reference">حذف المرجع المحدد</button></details>
+</div>
+</div>
+<div id="library" class="hidden"><input id="filter" type="search" aria-label="Search history" placeholder="بحث في آخر 100 طلب · Search"><div id="history" class="history"></div></div>
+<div id="verify" class="hidden"><p class="muted" data-ar="اختر إجابة لمقارنة اقتباساتها بصفحات ملف PDF الأصلي. تطابق النص لا يضمن صحة الاستنتاج الطبي." data-en="Compare each quote with the original PDF. Matching text does not establish clinical accuracy."></p><select id="records" aria-label="Saved answers"></select><div id="evidence"></div></div>
 <form id="ask" class="stack">
-<div class="field"><label for="mode" data-ar="نوع المهمة" data-en="Task type">نوع المهمة</label><select id="mode"><option value="ask">Ask a medical question / سؤال طبي</option><option value="summary">Medical summary / تلخيص طبي</option><option value="slides">Presentation draft / مسودة عرض</option></select></div>
+<div class="field"><label for="output" data-ar="لغة الإجابة" data-en="Output language"></label><select id="output"><option value="ar">العربية</option><option value="en">English</option></select></div>
+<div id="slideOptions" class="field hidden"><label for="count" data-ar="الحد الأعلى للشرائح مع العنوان (5–40)" data-en="Maximum slides including title (5–40)"></label><input id="count" type="number" min="5" max="40" value="20" required><small class="muted" data-ar="قد يكون العدد أقل حسب الأدلة المتاحة." data-en="The actual count depends on available evidence."></small></div>
 <div class="field"><label for="question" data-ar="السؤال أو الموضوع" data-en="Question or topic">السؤال أو الموضوع</label><textarea id="question" required maxlength="6000" placeholder="e.g. Management of acute severe ulcerative colitis"></textarea></div>
 <button id="send" type="submit" data-ar="إرسال" data-en="Send">إرسال</button>
 </form>
-</article></section>
+<div id="messages" aria-live="polite"></div>
+<button id="newChat" class="secondary" data-ar="طلب جديد" data-en="New request"></button>
+</article></div>
+<div class="row"><strong id="account"></strong><span class="spacer"></span><button id="logout" class="secondary" data-ar="خروج" data-en="Sign out"></button></div>
+</section>
 <p id="status" class="status" role="status" aria-live="polite"></p>
 <p class="footer-note" data-ar="MedReference AI — نسخة تجريبية خاصة. يجب التحقق من كل إجابة ومصدر طبياً قبل الاستعمال." data-en="MedReference AI — private beta. Every answer and source must be clinically verified before use.">MedReference AI — نسخة تجريبية خاصة. يجب التحقق من كل إجابة ومصدر طبياً قبل الاستعمال.</p>
 </main>
 <script>
-(()=>{
-const $=id=>document.getElementById(id);let lang=localStorage.getItem('mra_lang')||'ar';let csrf=document.querySelector('meta[name="csrf-token"]').content;
-const text={ar:{signIn:'دخول',register:'إنشاء حساب تجريبي',registrationClosed:'التسجيل مغلق حالياً. اطلب من مدير المنصة إنشاء حساب لك.',csrf:'انتهت صلاحية الجلسة؛ تم تحديث الصفحة، حاول مرة أخرى.',searching:'جارٍ البحث داخل المرجع...',noAnswer:'لم يتم العثور على إجابة مدعومة في المقاطع المسترجعة من المرجع المحدد.',selectBook:'يرجى اختيار مرجع طبي أولاً.',askError:'تعذر تنفيذ الطلب.',indexed:'تمت فهرسة المرجع بنجاح.',working:'جارٍ تنفيذ الطلب...',noHistory:'لا توجد محادثات محفوظة بعد.',deleteConfirm:'هل تريد حذف المرجع المحدد؟'} ,en:{signIn:'Sign in',register:'Create pilot account',registrationClosed:'Registration is currently closed. Ask the platform administrator for an account.',csrf:'Your session expired. The page token was refreshed; please try again.',searching:'Searching the selected reference...',noAnswer:'No supported answer was found in the retrieved passages from the selected reference.',selectBook:'Please select a medical reference first.',askError:'The request could not be completed.',indexed:'Reference indexed successfully.',working:'Working...',noHistory:'No saved conversations yet.',deleteConfirm:'Delete the selected reference?'}};
-function translate(){document.documentElement.lang=lang;document.documentElement.dir=lang==='ar'?'rtl':'ltr';document.querySelectorAll('[data-ar]').forEach(el=>{el.textContent=el.dataset[lang]||el.textContent});$('language').textContent=lang==='ar'?'English':'العربية';$('registrationNote').textContent=window.allowRegistration?'':text[lang].registrationClosed}
-$('language').onclick=()=>{lang=lang==='ar'?'en':'ar';localStorage.setItem('mra_lang',lang);translate()};document.body.classList.toggle('dark',localStorage.getItem('mra_dark')==='1');$('theme').onclick=()=>{document.body.classList.toggle('dark');localStorage.setItem('mra_dark',document.body.classList.contains('dark')?'1':'0')};
-async function getCsrf(){const response=await fetch('/api/csrf-token',{credentials:'same-origin'});if(!response.ok)throw Error('Could not refresh security token. Reload the page.');const data=await response.json();csrf=data.token}
-async function api(url,method='GET',data, retry=true){const headers={'X-CSRFToken':csrf};let body=data;if(data&&!(data instanceof FormData)){headers['Content-Type']='application/json';body=JSON.stringify(data)}let response=await fetch(url,{method,headers,body,credentials:'same-origin'});let payload;try{payload=await response.json()}catch{throw Error('Server returned an unreadable response ('+response.status+').')}if(response.status===400&&retry&&String(payload.error||'').toLowerCase().includes('csrf')){await getCsrf();return api(url,method,data,false)}if(!response.ok)throw Error(payload.error||('HTTP '+response.status));return payload}
-function run(fn){return async event=>{event?.preventDefault();$('status').textContent='';try{await fn(event)}catch(error){$('status').textContent=error.message||text[lang].askError}}}
-function showMessage(question,result){$('messages').replaceChildren();const q=document.createElement('div');q.className='message question';q.textContent=question;$('messages').append(q);const answer=document.createElement('div');answer.className='message';answer.textContent=result.answer||text[lang].noAnswer;for(const [i,source] of (result.sources||[]).entries()){const details=document.createElement('details');details.className='source';const summary=document.createElement('summary');summary.textContent=`[${i+1}] ${source.title} · PDF page ${source.page}`;const quote=document.createElement('p');quote.textContent=source.quote||'';details.append(summary,quote);answer.append(details)}if(result.mode==='slides'&&result.sources?.length&&result.id){const link=document.createElement('a');link.className='download';link.href='/api/history/'+result.id+'/pptx';link.textContent='Download PowerPoint (.pptx)';answer.append(link)}$('messages').append(answer)}
-async function loadBooks(){const list=await api('/api/books');const select=$('books');select.replaceChildren(new Option(lang==='ar'?'اختر المرجع':'Select reference',''));list.forEach(book=>select.add(new Option(book.title,book.id)))}
-async function loadHistory(){const items=await api('/api/history');const target=$('history');target.replaceChildren();if(!items.length){const p=document.createElement('p');p.className='small';p.textContent=text[lang].noHistory;target.append(p);return}items.forEach(item=>{const button=document.createElement('button');button.type='button';button.textContent=item.question;button.onclick=()=>{let parsed;try{parsed=JSON.parse(item.answer)}catch{parsed={answer:item.answer,sources:[]}}showMessage(item.question,{...parsed,id:item.id})};target.append(button)})}
-$('login').onsubmit=run(async()=>{const button=$('signIn');button.disabled=true;try{await api('/api/auth','POST',{email:$('email').value,password:$('password').value,register:false});location.reload()}finally{button.disabled=false}});
-$('register').onclick=run(async()=>{const form=$('login');if(!form.reportValidity())return;const button=$('register');button.disabled=true;try{await api('/api/auth','POST',{email:$('email').value,password:$('password').value,register:true});location.reload()}finally{button.disabled=false}});
-$('logout').onclick=run(async()=>{await api('/api/logout','POST',{});location.reload()});$('newChat').onclick=()=>{$('messages').replaceChildren();const empty=document.createElement('div');empty.className='empty';empty.textContent=lang==='ar'?'اختر مرجعاً وابدأ بسؤال جديد.':'Choose a reference and start a new question.';$('messages').append(empty)};
-$('ask').onsubmit=run(async()=>{if(!$('books').value)throw Error(text[lang].selectBook);const button=$('send');button.disabled=true;$('status').textContent=text[lang].searching;try{const question=$('question').value;const result=await api('/api/ask','POST',{question,lang,book:$('books').value,mode:$('mode').value});showMessage(question,result);$('question').value='';await loadHistory();$('status').textContent=''}finally{button.disabled=false}});
-$('upload').onsubmit=run(async()=>{const button=$('upload').querySelector('button');button.disabled=true;$('status').textContent=text[lang].working;try{await api('/api/books','POST',new FormData($('upload')));await loadBooks();$('status').textContent=text[lang].indexed;$('upload').reset()}finally{button.disabled=false}});
-$('deleteBook').onclick=run(async()=>{if(!$('books').value)throw Error(text[lang].selectBook);if(!confirm(text[lang].deleteConfirm))return;await api('/api/books/'+$('books').value,'DELETE');await loadBooks()});
-async function start(){const config=await api('/api/config');window.allowRegistration=!!config.allow_registration;if(window.allowRegistration)$('register').classList.remove('hidden');translate();const result=await api('/api/me');if(result.user){$('auth').classList.add('hidden');$('workspace').classList.remove('hidden');$('account').textContent=result.user.email+(result.user.admin?' · Admin':(result.user.paid?' · Pro':' · Pilot'));if(result.user.admin)$('admin').classList.remove('hidden');await loadBooks();await loadHistory()}}
-run(start)();
+(() => {
+  const $ = (id) => document.getElementById(id);
+  function read(k) {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  }
+  function save(k, v) {
+    try {
+      localStorage.setItem(k, v);
+    } catch {}
+  }
+  let lang = read("mra_lang") === "en" ? "en" : "ar";
+  let csrf = document.querySelector('meta[name="csrf-token"]').content;
+  const text = {
+    ar: {
+      signIn: "دخول",
+      register: "إنشاء حساب تجريبي",
+      registrationClosed:
+        "التسجيل مغلق حالياً. اطلب من مدير المنصة إنشاء حساب لك.",
+      csrf: "انتهت صلاحية الجلسة؛ تم تحديث الصفحة، حاول مرة أخرى.",
+      searching: "جارٍ البحث داخل المرجع...",
+      noAnswer:
+        "لم يتم العثور على إجابة مدعومة في المقاطع المسترجعة من المرجع المحدد.",
+      selectBook: "يرجى اختيار مرجع طبي أولاً.",
+      askError: "تعذر تنفيذ الطلب.",
+      indexed: "تمت فهرسة المرجع بنجاح.",
+      working: "جارٍ تنفيذ الطلب...",
+      noHistory: "لا توجد محادثات محفوظة بعد.",
+      deleteConfirm: "هل تريد حذف المرجع المحدد؟",
+    },
+    en: {
+      signIn: "Sign in",
+      register: "Create pilot account",
+      registrationClosed:
+        "Registration is currently closed. Ask the platform administrator for an account.",
+      csrf: "Your session expired. The page token was refreshed; please try again.",
+      searching: "Searching the selected reference...",
+      noAnswer:
+        "No supported answer was found in the retrieved passages from the selected reference.",
+      selectBook: "Please select a medical reference first.",
+      askError: "The request could not be completed.",
+      indexed: "Reference indexed successfully.",
+      working: "Working...",
+      noHistory: "No saved conversations yet.",
+      deleteConfirm: "Delete the selected reference?",
+    },
+  };
+  function translate() {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+    document.querySelectorAll("[data-ar]").forEach((el) => {
+      el.textContent = el.dataset[lang] || el.textContent;
+    });
+    $("language").textContent = lang === "ar" ? "English" : "العربية";
+    $("registrationNote").textContent = window.allowRegistration
+      ? ""
+      : text[lang].registrationClosed;
+  }
+  $("language").onclick = () => {
+    lang = lang === "ar" ? "en" : "ar";
+    save("mra_lang", lang);
+    translate();
+    render();
+  };
+  document.body.classList.toggle("dark", read("mra_dark") === "1");
+  $("theme").onclick = () => {
+    document.body.classList.toggle("dark");
+    save("mra_dark", document.body.classList.contains("dark") ? "1" : "0");
+  };
+  async function getCsrf() {
+    const response = await fetch("/api/csrf-token", {
+      credentials: "same-origin",
+    });
+    if (!response.ok)
+      throw Error("Could not refresh security token. Reload the page.");
+    const data = await response.json();
+    csrf = data.token;
+  }
+  async function api(url, method = "GET", data, retry = true) {
+    const headers = { "X-CSRFToken": csrf };
+    let body = data;
+    if (data && !(data instanceof FormData)) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(data);
+    }
+    let response = await fetch(url, {
+      method,
+      headers,
+      body,
+      credentials: "same-origin",
+    });
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw Error(
+        "Server returned an unreadable response (" + response.status + ").",
+      );
+    }
+    if (
+      response.status === 400 &&
+      retry &&
+      String(payload.error || "")
+        .toLowerCase()
+        .includes("csrf")
+    ) {
+      await getCsrf();
+      return api(url, method, data, false);
+    }
+    if (!response.ok) throw Error(payload.error || "HTTP " + response.status);
+    return payload;
+  }
+  function run(fn) {
+    return async (event) => {
+      event?.preventDefault();
+      $("status").textContent = "";
+      try {
+        await fn(event);
+      } catch (error) {
+        $("status").textContent = error.message || text[lang].askError;
+        $("status").scrollIntoView({ block: "nearest" });
+      }
+    };
+  }
+  function showMessage(question, result) {
+    $("messages").replaceChildren();
+    const q = document.createElement("div");
+    q.className = "message question";
+    q.textContent =
+      (result.reference ? result.reference + " · " : "") + question;
+    $("messages").append(q);
+    const answer = document.createElement("div");
+    answer.className = "message";
+    answer.textContent = result.answer || text[lang].noAnswer;
+    for (const [i, source] of (result.sources || []).entries()) {
+      const details = document.createElement("details");
+      details.className = "source";
+      const summary = document.createElement("summary");
+      summary.textContent = `[${i + 1}] ${source.title} · PDF page ${source.page}`;
+      const quote = document.createElement("p");
+      quote.textContent = source.quote || "";
+      details.append(summary, quote);
+      answer.append(details);
+    }
+    if (result.mode === "slides" && result.sources?.length && result.id) {
+      const link = document.createElement("a");
+      link.className = "download";
+      link.href = "/api/history/" + result.id + "/pptx";
+      link.textContent = "Download PowerPoint (.pptx)";
+      answer.append(link);
+    }
+    $("messages").append(answer);
+  }
+  const tools = [
+    ["ask", "سؤال طبي", "Ask AI", "M4 4h16v13H9l-5 4z M8 10h2l2-4 2 8 2-4h1"],
+    [
+      "summary",
+      "تلخيص طبي",
+      "Medical Summary",
+      "M5 3h14v18H5z M9 8h6M9 12h6M9 16h3",
+    ],
+    [
+      "slides",
+      "عرض تقديمي",
+      "AI Presentation",
+      "M3 4h18v12H3zM12 16v5M8 21h8M7 12l3-3 3 2 4-4",
+    ],
+    [
+      "refs",
+      "المراجع الطبية",
+      "Medical References",
+      "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
+    ],
+    ["library", "مكتبتي", "My Library", "M4 4v16M8 4v16M12 4v16M16 5l4 14"],
+    [
+      "verify",
+      "مراجعة المصادر",
+      "Source Verification",
+      "M10 3a7 7 0 1 0 .1 0M15 15l6 6M7 10l2 2 4-4",
+    ],
+  ];
+  let mode = "home",
+    items = [],
+    drafts = {},
+    books = [];
+  const tr = (a, b) => (lang === "ar" ? a : b);
+  for (const [id, ar, en, d] of tools) {
+    const b = document.createElement("button");
+    b.dataset.tool = id;
+    b.className = "tool";
+    b.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="' +
+      d +
+      '"/></svg><span data-ar="' +
+      ar +
+      '" data-en="' +
+      en +
+      '">' +
+      ar +
+      "</span><small>" +
+      en +
+      "</small>";
+    b.onclick = () => openTool(id);
+    (["ask", "summary", "slides"].includes(id)
+      ? $("tools")
+      : $("resources")
+    ).append(b);
+  }
+  $("back").onclick = () => {
+    openTool("home");
+    location.hash = "home";
+  };
+  $("filter").oninput = () => {
+    for (const b of $("history").children)
+      b.hidden = !b.textContent
+        .toLowerCase()
+        .includes($("filter").value.toLowerCase());
+  };
+  function selected() {
+    const book = $("books").value;
+    $("original").classList.toggle("hidden", !book);
+    $("original").href = book ? "/api/books/" + book + "/original" : "";
+    $("manage").classList.toggle("hidden", !book);
+    $("manage").open = false;
+  }
+  $("books").onchange = selected;
+  function openTool(id, fromHistory = false) {
+    if (!fromHistory && id !== mode && location.hash !== "#" + id)
+      history.pushState(null, "", "#" + id);
+    window.scrollTo(0, 0);
+    $("filter").value = "";
+    $("filter").oninput();
+
+    drafts[mode] = $("question").value;
+    mode = id;
+    $("question").value = drafts[id] || "";
+    $("status").textContent = "";
+    $("messages").replaceChildren();
+    render();
+  }
+  function route() {
+    const id = location.hash.slice(1);
+    openTool(tools.some((t) => t[0] === id) ? id : "home", true);
+  }
+  window.onpopstate = route;
+  function render() {
+    $("counts").textContent =
+      tr("المراجع", "References") +
+      "  " +
+      books.length +
+      "   ·   " +
+      tr("الطلبات الأخيرة", "Recent requests") +
+      "  " +
+      items.length;
+    $("inside").classList.toggle("hidden", mode === "home");
+    $("home").classList.toggle("hidden", mode !== "home");
+    selected();
+    if ($("books").options.length)
+      $("books").options[0].text = tr("اختر المرجع", "Select reference");
+    if (mode === "home") return;
+
+    const i = tools.findIndex((t) => t[0] === mode),
+      task = i < 3;
+    document
+      .querySelectorAll("[data-tool]")
+      .forEach((b) => b.setAttribute("aria-pressed", b.dataset.tool === mode));
+    $("heading").textContent = tools[i][lang === "ar" ? 1 : 2];
+    for (const k of ["refs", "library", "verify"])
+      $(k).classList.toggle("hidden", mode !== k);
+    for (const k of ["ask", "newChat"]) $(k).classList.toggle("hidden", !task);
+    $("picker").classList.toggle("hidden", i > 3);
+    $("slideOptions").classList.toggle("hidden", i !== 2);
+    $("count").disabled = i !== 2;
+    $("question").placeholder =
+      i === 0
+        ? "What is the management of acute severe ulcerative colitis?"
+        : "Acute Heart Failure";
+    $("send").textContent =
+      tr(
+        ["إرسال السؤال", "إنشاء ملخص", "إنشاء عرض"][i],
+        ["Ask", "Summarize", "Create presentation"][i],
+      ) || "";
+    $("goRefs").classList.toggle("hidden", !!books.length || !task);
+    $("refInfo").textContent = books.length
+      ? tr("عدد المراجع المتاحة", "Available references") + " · " + books.length
+      : tr(
+          "لا توجد مراجع بعد. يمكن للمدير رفع ملف PDF نصّي حتى 50 ميجابايت.",
+          "No references yet. An admin can upload a searchable PDF up to 50 MB.",
+        );
+    if ($("books").options.length)
+      $("books").options[0].text = tr("اختر المرجع", "Select reference");
+    if (mode === "verify") evidence();
+    if (mode === "library" && !items.length)
+      $("history").textContent = text[lang].noHistory;
+  }
+  $("goRefs").onclick = () => openTool("refs");
+  async function loadBooks() {
+    books = await api("/api/books");
+    const select = $("books"),
+      prev = select.value;
+    select.replaceChildren(new Option("", ""));
+    books.forEach((book) =>
+      select.add(new Option(book.title + " · " + book.pages + " p.", book.id)),
+    );
+    if (books.some((b) => String(b.id) === prev)) select.value = prev;
+    else if (books.length === 1) select.selectedIndex = 1;
+    render();
+  }
+  function evidence() {
+    const r = items.find((x) => String(x.id) === $("records").value),
+      box = $("evidence");
+    box.replaceChildren();
+    if (!r) {
+      box.textContent = text[lang].noHistory;
+      return;
+    }
+    showMessage(r.question, r.result);
+    box.append(...$("messages").childNodes);
+    if (!r.result.sources?.length)
+      box.append(
+        tr("لا توجد اقتباسات لهذه الإجابة.", "No quotes for this answer."),
+      );
+    box.querySelectorAll("details").forEach((x) => (x.open = true));
+  }
+  $("records").onchange = evidence;
+  async function loadHistory() {
+    const rows = await api("/api/history"),
+      target = $("history"),
+      prev = $("records").value;
+    target.replaceChildren();
+    $("records").replaceChildren();
+    items = rows.map((row) => {
+      let result;
+      try {
+        result = JSON.parse(row.answer);
+      } catch {}
+      if (!result || typeof result !== "object")
+        result = { answer: row.answer, sources: [] };
+      return { ...row, result: { ...result, id: row.id } };
+    });
+    if (!items.length) target.textContent = text[lang].noHistory;
+    for (const item of items) {
+      const label = (item.result.reference || "") + " · " + item.question;
+      $("records").add(new Option(label, item.id));
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = () => {
+        openTool("verify");
+        $("records").value = item.id;
+        evidence();
+        $("heading").scrollIntoView();
+      };
+      target.append(b);
+    }
+    if (mode === "verify" && prev && items.some((x) => String(x.id) === prev))
+      $("records").value = prev;
+    render();
+  }
+  $("login").onsubmit = run(async () => {
+    const button = $("signIn");
+    button.disabled = true;
+    try {
+      await api("/api/auth", "POST", {
+        email: $("email").value,
+        password: $("password").value,
+        register: false,
+      });
+      location.reload();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("register").onclick = run(async () => {
+    const form = $("login");
+    if (!form.reportValidity()) return;
+    const button = $("register");
+    button.disabled = true;
+    try {
+      await api("/api/auth", "POST", {
+        email: $("email").value,
+        password: $("password").value,
+        register: true,
+      });
+      location.reload();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("logout").onclick = run(async () => {
+    await api("/api/logout", "POST", {});
+    location.replace("/");
+  });
+  $("newChat").onclick = () => {
+    drafts[mode] = "";
+    $("question").value = "";
+    $("messages").replaceChildren();
+    $("question").focus();
+  };
+  $("ask").onsubmit = run(async () => {
+    if (!$("books").value) throw Error(text[lang].selectBook);
+    const button = $("send"),
+      question = $("question").value,
+      task = mode;
+    button.disabled = true;
+    $("status").textContent = text[lang].searching;
+    $("messages").replaceChildren();
+    try {
+      const result = await api("/api/ask", "POST", {
+        question,
+        lang: $("output").value,
+        book: $("books").value,
+        mode: task,
+        count: Number($("count").value),
+      });
+      if (mode === task) {
+        showMessage(question, result);
+        $("messages").scrollIntoView({ block: "start" });
+      }
+      await loadHistory();
+      $("status").textContent = "";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("upload").onsubmit = run(async () => {
+    const button = $("upload").querySelector("button");
+    button.disabled = true;
+    $("status").textContent = text[lang].working;
+    try {
+      const added = await api("/api/books", "POST", new FormData($("upload")));
+      await loadBooks();
+      $("books").value = added.book_id;
+      selected();
+      $("status").textContent = text[lang].indexed;
+      $("upload").reset();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("deleteBook").onclick = run(async () => {
+    if (!$("books").value) throw Error(text[lang].selectBook);
+    if (
+      !confirm(
+        text[lang].deleteConfirm + " " + $("books").selectedOptions[0].text,
+      )
+    )
+      return;
+    await api("/api/books/" + $("books").value, "DELETE");
+    await loadBooks();
+  });
+  async function start() {
+    const config = await api("/api/config");
+    window.allowRegistration = !!config.allow_registration;
+    if (window.allowRegistration) $("register").classList.remove("hidden");
+    translate();
+    const result = await api("/api/me");
+    if (result.user) {
+      $("output").value = lang;
+      route();
+      $("auth").classList.add("hidden");
+      $("workspace").classList.remove("hidden");
+      $("account").textContent =
+        result.user.email +
+        (result.user.admin
+          ? " · Admin"
+          : result.user.paid
+            ? " · Pro"
+            : " · Pilot");
+      if (result.user.admin) $("admin").classList.remove("hidden");
+      await Promise.all([loadBooks(), loadHistory()]);
+    }
+  }
+  run(start)();
 })();
 </script>
 </body></html>"""
@@ -436,8 +1508,8 @@ def healthz():
         with db() as conn:
             conn.execute("SELECT 1").fetchone()
         return jsonify(status="ok", database="reachable"), 200
-    except sqlite3.Error:
-        app.logger.exception("Health check database failure")
+    except (psycopg.Error, RuntimeError):
+        app.logger.error("Health check database failure")
         return jsonify(status="error", database="unavailable"), 503
 
 
@@ -463,13 +1535,13 @@ def authenticate():
     bucket = hashlib.sha256(f"{email}|{remote}".encode("utf-8")).hexdigest()
     now = int(time.time())
     with db() as conn:
-        conn.execute("DELETE FROM auth_attempts WHERE until<=?", (now,))
-        row = conn.execute("SELECT n,until FROM auth_attempts WHERE bucket=?", (bucket,)).fetchone()
+        conn.execute("DELETE FROM auth_attempts WHERE until<=%s", (now,))
+        row = conn.execute("SELECT n,until FROM auth_attempts WHERE bucket=%s", (bucket,)).fetchone()
         if row and row["n"] >= 8:
             return jsonify(error="Too many attempts. Try again in 15 minutes / محاولات كثيرة. حاول بعد 15 دقيقة"), 429
         conn.execute(
-            "INSERT INTO auth_attempts(bucket,n,until) VALUES(?,1,?) "
-            "ON CONFLICT(bucket) DO UPDATE SET n=n+1, until=excluded.until",
+            "INSERT INTO auth_attempts(bucket,n,until) VALUES(%s,1,%s) "
+            "ON CONFLICT(bucket) DO UPDATE SET n=auth_attempts.n+1, until=excluded.until",
             (bucket, now + 900),
         )
 
@@ -477,19 +1549,20 @@ def authenticate():
         if register:
             try:
                 conn.execute(
-                    "INSERT INTO users(email,password) VALUES(?,?)",
+                    "INSERT INTO users(email,password) VALUES(%s,%s)",
                     (email, generate_password_hash(password)),
                 )
-            except sqlite3.IntegrityError:
+            except psycopg.errors.UniqueViolation:
                 return jsonify(error="An account with this email already exists. Sign in or contact the administrator / يوجد حساب بهذا البريد. سجّل الدخول أو تواصل مع المدير"), 409
-        user_row = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        user_row = conn.execute("SELECT * FROM users WHERE email=%s", (email,)).fetchone()
         if not user_row or not check_password_hash(user_row["password"], password):
             return jsonify(error="Incorrect email or password / البريد أو كلمة المرور غير صحيحة"), 401
-        conn.execute("DELETE FROM auth_attempts WHERE bucket=?", (bucket,))
+        conn.execute("DELETE FROM auth_attempts WHERE bucket=%s", (bucket,))
 
     session.clear()
     session.permanent = True
     session["uid"] = user_row["id"]
+    session["gen"] = user_row["generation"]
     return jsonify(ok=True)
 
 
@@ -511,7 +1584,7 @@ def me():
 @require_auth()
 def list_books(user_row):
     with db() as conn:
-        books = conn.execute("SELECT id,title FROM books ORDER BY title COLLATE NOCASE").fetchall()
+        books = conn.execute("SELECT id,title,pages FROM books ORDER BY lower(title)").fetchall()
     return jsonify([dict(row) for row in books])
 
 
@@ -532,46 +1605,67 @@ def upload_reference(user_row):
         if document.page_count > 3000:
             document.close()
             return jsonify(error="This PDF exceeds the 3000-page pilot limit."), 400
+        pages = document.page_count
         passages: list[tuple[int, str]] = []
         for page_number, page in enumerate(document, start=1):
-            page_text = page.get_text("text").strip()
+            page_text = page.get_text("text").replace("\x00", "").strip()
             for start in range(0, len(page_text), 1400):
                 chunk = page_text[max(0, start - 180):start + 1400].strip()
                 if len(chunk) >= 50:
                     passages.append((page_number, chunk))
         document.close()
     except Exception:
-        app.logger.exception("PDF parsing failed")
+        app.logger.warning("PDF parsing failed")
         return jsonify(error="Could not read this PDF. It may be damaged or password-protected."), 400
+    if len(passages)>12000:
+        return jsonify(error="قسّم الكتاب إلى أجزاء أصغر / Too many text passages"),400
     if not passages:
-        return jsonify(error="No searchable text found. Scanned PDFs require OCR before upload."), 400
+        return jsonify(error='الملف لا يحتوي على نص كافٍ للفهرسة. جرّب PDF قابلًا للبحث. / No searchable text.'), 400
 
-    try:
-        vectors: list[np.ndarray] = []
-        for start in range(0, len(passages), 48):
-            vectors.extend(embed([text for _, text in passages[start:start + 48]]))
-    except AIServiceError as exc:
-        return jsonify(error=f"Indexing failed: {exc}"), 503
-
+    digest = hashlib.sha256(raw).hexdigest()
     with db() as conn:
-        book_id = conn.execute("INSERT INTO books(title) VALUES(?)", (title,)).lastrowid
-        tag = embedding_tag()
-        conn.executemany(
-            "INSERT INTO chunks(book,page,body,vec,embedding_model) VALUES(?,?,?,?,?)",
-            [
-                (book_id, page, text, vector.tobytes(), tag)
-                for (page, text), vector in zip(passages, vectors)
-            ],
-        )
-    return jsonify(ok=True, book_id=book_id, chunks=len(passages), embedding_mode=embedding_backend())
+        if conn.execute("SELECT id FROM books WHERE digest=%s", (digest,)).fetchone():
+            return jsonify(error="هذا الملف محفوظ مسبقاً / Already indexed"), 409
+    tag = embedding_tag()
+    packed = []
+    for start in range(0, len(passages), 48):
+        batch = passages[start:start+48]
+        vectors = embed([text for _, text in batch])
+        packed.extend((page, text, zlib.compress(vector.tobytes(), 1))
+                      for (page, text), vector in zip(batch, vectors))
+    # Store the original and the index atomically. COPY avoids one network trip per page.
+    with db() as conn:
+        row = conn.execute("INSERT INTO books(title,digest,pdf,pages) VALUES(%s,%s,%s,%s) "
+                           "ON CONFLICT(digest) DO NOTHING RETURNING id",
+                           (title,digest,raw,pages)).fetchone()
+        if not row:
+            return jsonify(error="هذا الملف محفوظ مسبقاً / Already indexed"),409
+        book_id = row["id"]
+        with conn.cursor() as cur, cur.copy(
+            "COPY chunks(book,page,body,vec,embedding_model) FROM STDIN"
+        ) as writer:
+            for page, body, vector in packed:
+                writer.write_row((book_id,page,body,vector,tag))
+    return jsonify(ok=True,book_id=book_id,chunks=len(passages),embedding_mode=embedding_backend())
+
+
+@app.get("/api/books/<int:book_id>/original")
+@require_auth(admin=True)
+def original(user_row,book_id):
+    with db() as conn:
+        row=conn.execute("SELECT pdf FROM books WHERE id=%s",(book_id,)).fetchone()
+    if not row:
+        abort(404)
+    return send_file(BytesIO(row["pdf"]),mimetype="application/pdf",as_attachment=True,
+                     download_name=f"reference-{book_id}.pdf")
 
 
 @app.delete("/api/books/<int:book_id>")
 @require_auth(admin=True)
 def delete_reference(user_row, book_id: int):
     with db() as conn:
-        conn.execute("DELETE FROM chunks WHERE book=?", (book_id,))
-        cursor = conn.execute("DELETE FROM books WHERE id=?", (book_id,))
+        conn.execute("DELETE FROM chunks WHERE book=%s", (book_id,))
+        cursor = conn.execute("DELETE FROM books WHERE id=%s", (book_id,))
     if cursor.rowcount == 0:
         return jsonify(error="Reference not found"), 404
     return jsonify(ok=True)
@@ -582,7 +1676,7 @@ def delete_reference(user_row, book_id: int):
 def history(user_row):
     with db() as conn:
         rows = conn.execute(
-            "SELECT id,question,answer FROM chats WHERE user=? ORDER BY id DESC LIMIT 100",
+            "SELECT id,question,answer FROM chats WHERE owner_id=%s ORDER BY id DESC LIMIT 100",
             (user_row["id"],),
         ).fetchall()
     return jsonify([dict(row) for row in rows])
@@ -603,49 +1697,50 @@ def ask_reference(user_row):
         "No supported answer was found in the retrieved passages from the selected reference."
     )
     mode = data.get("mode", "ask")
-    if mode not in {"ask", "summary", "slides"}:
+    limit = data.get("count", 20) if mode == "slides" else 20
+    if type(limit) is not int or not 5 <= limit <= 40:
+        return jsonify(error="عدد الشرائح من 5 إلى 40 / Choose 5–40 slides"), 400
+    if not isinstance(mode,str) or mode not in {"ask", "summary", "slides"}:
         return jsonify(error="Invalid task type"), 400
     if not 1 <= len(question) <= 6000:
         return jsonify(error="Question must be 1–6000 characters"), 400
     book_value = data.get("book")
-    if not isinstance(book_value, (str, int)) or not str(book_value).isdigit():
+    if not isinstance(book_value, (str, int)) or not str(book_value).isdecimal():
         return jsonify(error="Select one reference / اختر مرجعاً واحداً"), 400
+    if len(str(book_value)) > 18 or not str(book_value).isascii():
+        abort(400)
     book_id = int(book_value)
     tag = embedding_tag()
     with db() as conn:
-        book = conn.execute("SELECT id,title FROM books WHERE id=?", (book_id,)).fetchone()
+        book = conn.execute("SELECT id,title FROM books WHERE id=%s", (book_id,)).fetchone()
         if not book:
             return jsonify(error="Reference not found / المرجع غير موجود"), 404
         indexed = conn.execute(
-            "SELECT 1 FROM chunks WHERE book=? AND embedding_model=? LIMIT 1", (book_id, tag)
+            "SELECT 1 FROM chunks WHERE book=%s AND embedding_model=%s LIMIT 1", (book_id, tag)
         ).fetchone()
         if not indexed:
             return jsonify(error="This reference has not been indexed with the current embedding model. Ask the administrator to re-index it."), 409
         day = date.today().isoformat()
-        usage_row = conn.execute(
-            "SELECT n FROM usage WHERE user=? AND day=?", (user_row["id"], day)
-        ).fetchone()
-        limit = 200 if user_row["paid"] or user_row["admin"] else 5
-        if usage_row and usage_row["n"] >= limit:
-            return jsonify(error=f"Daily pilot limit reached ({limit}). / تم الوصول إلى الحد اليومي ({limit})."), 429
-        conn.execute(
-            "INSERT INTO usage(user,day,n) VALUES(?,?,1) "
-            "ON CONFLICT(user,day) DO UPDATE SET n=n+1",
-            (user_row["id"], day),
-        )
+        quota = 200 if user_row["paid"] or user_row["admin"] else 5
+        if not conn.execute(
+            "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
+            "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
+            (user_row["id"], day, quota),
+        ).fetchone():
+            return jsonify(error=f"تم الوصول إلى الحد اليومي ({quota}) / Daily limit reached"),429
         rows = conn.execute(
             "SELECT chunks.*,books.title FROM chunks JOIN books ON books.id=chunks.book "
-            "WHERE chunks.embedding_model=? AND chunks.book=?",
+            "WHERE chunks.embedding_model=%s AND chunks.book=%s",
             (tag, book_id),
         ).fetchall()
 
     query_vector = embed([question], query=True)[0]
     query_norm = np.linalg.norm(query_vector)
-    scored: list[tuple[float, int, sqlite3.Row]] = []
+    scored: list[tuple[float, int, dict]] = []
     for row in rows:
         try:
-            vector = np.frombuffer(row["vec"], dtype=np.float32)
-        except (TypeError, ValueError):
+            vector = np.frombuffer(zlib.decompress(row.pop("vec")), dtype=np.float32)
+        except (TypeError, ValueError, zlib.error):
             continue
         if vector.shape != query_vector.shape:
             continue
@@ -660,6 +1755,7 @@ def ask_reference(user_row):
         "mode": mode,
         "evidence_status": "insufficient",
         "retrieval_mode": embedding_backend(),
+        "reference": book["title"],
     }
     if hits:
         passages = [{"id": index + 1, "text": row["body"]} for index, row in enumerate(hits)]
@@ -674,7 +1770,7 @@ def ask_reference(user_row):
         if mode == "summary":
             prompt += " Create a concise structured topic summary from the retrieved passages only. State the coverage limitations."
         elif mode == "slides":
-            prompt += " Create up to 10 concise slide-ready points from the retrieved passages only. Do not invent a slide count or unsupported content."
+            prompt += f" Create up to {limit-1} concise slide-ready points from the retrieved passages only. Do not invent a slide count or unsupported content."
         response_text = generate(prompt, json.dumps({"question": question, "passages": passages}, ensure_ascii=False))
         try:
             parsed = json.loads(response_text)
@@ -685,7 +1781,7 @@ def ask_reference(user_row):
             validated_claims: list[str] = []
             validated_sources: list[dict] = []
             valid = True
-            for claim in claims:
+            for claim in (claims[:limit-1] if mode == "slides" else claims):
                 if not isinstance(claim, dict):
                     valid = False
                     break
@@ -711,15 +1807,16 @@ def ask_reference(user_row):
                 result.update(
                     answer="\n\n".join(validated_claims),
                     sources=validated_sources,
+                    points=validated_claims,
                     evidence_status="quotes-verified",
                 )
 
     with db() as conn:
         cursor = conn.execute(
-            "INSERT INTO chats(user,question,answer) VALUES(?,?,?)",
+            "INSERT INTO chats(owner_id,question,answer) VALUES(%s,%s,%s) RETURNING id",
             (user_row["id"], question, json.dumps(result, ensure_ascii=False)),
         )
-        result["id"] = cursor.lastrowid
+        result["id"] = cursor.fetchone()["id"]
     return jsonify(result)
 
 
@@ -731,7 +1828,7 @@ def export_presentation(user_row, chat_id: int):
 
     with db() as conn:
         row = conn.execute(
-            "SELECT question,answer FROM chats WHERE id=? AND user=?",
+            "SELECT question,answer FROM chats WHERE id=%s AND owner_id=%s",
             (chat_id, user_row["id"]),
         ).fetchone()
     if not row:
@@ -749,7 +1846,7 @@ def export_presentation(user_row, chat_id: int):
     title_slide = presentation.slides.add_slide(presentation.slide_layouts[0])
     title_slide.shapes.title.text = row["question"][:150]
     title_slide.placeholders[1].text = "MedReference AI | Educational draft — verify clinically"
-    claims = result["answer"].split("\n\n")
+    claims = result.get("points") or result["answer"].split("\n\n")
     for index, (claim, source) in enumerate(zip(claims, result["sources"]), start=1):
         slide = presentation.slides.add_slide(presentation.slide_layouts[5])
         slide.shapes.title.text = f"Key point {index}"
@@ -795,7 +1892,7 @@ def handle_ai_error(error):
 def handle_unexpected_error(error):
     if isinstance(error, HTTPException):
         return error
-    app.logger.exception("Unhandled application error")
+    app.logger.error("Request failed (%s)",type(error).__name__)
     if request.path.startswith("/api/"):
         return jsonify(error="Unexpected server error. Check Render application logs."), 500
     return "Unexpected server error. Check application logs.", 500
