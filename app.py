@@ -1,6 +1,6 @@
 """MedReference AI — private beta application.
 
-PostgreSQL retrieval, version 0.6.0. Educational pilot only.
+PostgreSQL retrieval, version 0.6.1. Educational pilot only.
 """
 from __future__ import annotations
 
@@ -328,6 +328,9 @@ def initialize_database():
             ADD COLUMN IF NOT EXISTS subject text, ADD COLUMN IF NOT EXISTS topic text,
             ADD COLUMN IF NOT EXISTS printed int, ADD COLUMN IF NOT EXISTS number int;
             CREATE UNIQUE INDEX IF NOT EXISTS bank_uid ON bank_items(bank,uid);""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS bank_scans(bank text, page int, img bytea NOT NULL, PRIMARY KEY(bank,page));
+          ALTER TABLE bank_items ADD COLUMN IF NOT EXISTS figure int, ADD COLUMN IF NOT EXISTS scan_count int,
+          ADD COLUMN IF NOT EXISTS review boolean""")
         admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
         admin_password = os.getenv("ADMIN_PASSWORD", "")
         reset_token = os.getenv("ADMIN_RESET_TOKEN", "")
@@ -677,16 +680,24 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
         with db() as c:
             return jsonify([r['id'] for r in c.execute('SELECT id FROM bank_items WHERE bank=%s AND (%s::text IS NULL OR subject=%s) AND (%s::text IS NULL OR topic=%s) ORDER BY page,number,id',(request.args.get('bank'),*(request.args.get('subject') or None,)*2,*(request.args.get('topic') or None,)*2))])
 
+    @app.get('/api/banks/scan/<int:item>/<int:page>')
+    @require_auth()
+    def bank_scan(user,item,page):
+        with db() as c:
+            row=c.execute('SELECT img FROM bank_scans JOIN bank_items USING(bank) WHERE bank_items.id=%s AND bank_scans.page=%s',(item,page)).fetchone()
+        if not row:abort(404)
+        return bytes(row['img']),200,{'Content-Type':'image/webp','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}
+
     @app.route('/api/banks/item/<int:item>',methods=['GET','POST'])
     @require_auth()
     def bank_item(user,item):
         with db() as c:
             r=c.execute('SELECT * FROM bank_items WHERE id=%s',(item,)).fetchone()
         if not r:abort(404)
-        if request.method=='GET':return jsonify({k:r[k] for k in ['id','bank','page','stem','choices','subject','topic','printed','number','uid']})
+        if request.method=='GET':return jsonify({k:r[k] for k in ['id','bank','page','stem','choices','subject','topic','printed','number','uid','figure','review','scan_count']})
         index=request.get_json().get('index')
         if type(index)!=int or not 0<=index<len(r['choices']):abort(400)
-        return jsonify(correct=r['correct'],note=r['note'],right=index==r['correct'])
+        return jsonify(correct=r['correct'],note=r['note'],right=None if r['correct']<0 else index==r['correct'])
 
     @app.post('/api/banks/image')
     @require_auth(admin=True)
@@ -725,9 +736,20 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
     @app.post('/api/banks/ready')
     @require_auth(admin=True)
     def ready_bank(user):
-        if request.content_length and request.content_length>16*1024**2:abort(413)
+        if request.content_length and request.content_length>44*1024**2:abort(413)
         d=request.get_json()
-        if not isinstance(d,dict) or d.get('format')!='medref-bank-v1':abort(400,'اختر ملف البنك الجاهز بصيغة JSON')
+        if not isinstance(d,dict) or d.get('format') not in ('medref-bank-v1','medref-bank-v2'):abort(400,'اختر ملف البنك الجاهز بصيغة JSON')
+        v2=d['format']=='medref-bank-v2'
+        pages=d.get('pages',{}) if v2 else {}
+        count=d.get('page_count',len(pages)) if isinstance(pages,dict) else None
+        if type(count)!=int or not 0<=count<=2000:abort(400)
+        if request.args.get('save')=='1' and count!=len(pages):abort(400)
+        for j in range(1,len(pages)+1):
+            val=pages.get(str(j))
+            if not isinstance(val,str) or not 20<len(val)<1500000:abort(400)
+            try:raw=base64.b64decode(val,validate=True)
+            except ValueError:abort(400)
+            if raw[:4]!=b'RIFF' or raw[8:12]!=b'WEBP':abort(400)
         def string(v,n,optional=False):
             if not isinstance(v,str) or len(v)>n or '\0' in v or (not optional and not v.strip()):raise ValueError()
             v.encode('utf8')
@@ -746,7 +768,10 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
                 opts=r['choices']
                 if not isinstance(opts,list) or not 2<=len(opts)<=8:raise ValueError()
                 opts=[string(v,3000) for v in opts]
-                key='ABCDEFGH'.index(string(r['answer'],1).upper())
+                key=-1 if v2 and r['answer'] is None else 'ABCDEFGH'.index(string(r['answer'],1).upper())
+                fig=r.get('figure') if v2 else None
+                if fig is not None and (type(fig)!=int or not 1<=fig<=count):raise ValueError()
+                if count and r['page']>count:raise ValueError()
                 if len(set(opts))!=len(opts) or key>=len(opts):raise ValueError()
                 for k in ['page','printed','number']:
                     if k!='page' and r.get(k) is None:continue
@@ -758,7 +783,7 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
                     if seen[fp]!=key:raise ValueError()
                     continue
                 seen[fp]=key
-                data.append(dict(uid=uid,page=r['page'],printed=r.get('printed'),number=r.get('number'),
+                data.append(dict(figure=fig,scan_count=count,review=r.get('review') is True,uid=uid,page=r['page'],printed=r.get('printed'),number=r.get('number'),
                     stem=stem,choices=opts,correct=key,note=string(r.get('note',''),12000,True),
                     subject=string(r.get('subject',''),160,True),topic=string(r.get('topic',''),250,True),norm=norm,fingerprint=fp))
         except (ValueError,TypeError,KeyError):
@@ -774,11 +799,14 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
             new=[r for r in data if r['fingerprint'] not in known]
             saving=request.args.get('save')=='1'
             if saving and new:
-                c.execute("""INSERT INTO bank_items(bank,uid,page,printed,number,stem,choices,correct,note,subject,topic,norm,fingerprint)
-                  SELECT %s,uid,page,printed,number,stem,choices,correct,note,subject,topic,norm,fingerprint
-                  FROM jsonb_to_recordset(%s) AS t(uid text,page int,printed int,number int,stem text,
+                c.execute("""INSERT INTO bank_items(bank,figure,scan_count,review,uid,page,printed,number,stem,choices,correct,note,subject,topic,norm,fingerprint)
+                  SELECT %s,figure,scan_count,review,uid,page,printed,number,stem,choices,correct,note,subject,topic,norm,fingerprint
+                  FROM jsonb_to_recordset(%s) AS t(figure int,scan_count int,review boolean,uid text,page int,printed int,number int,stem text,
                   choices jsonb,correct int,note text,subject text,topic text,norm text,fingerprint text)""",(name,Jsonb(new)))
-        return jsonify(bank=name,total=len(rows),added=len(new),skipped=len(rows)-len(new),
+                if pages:
+                    with c.cursor() as cur:
+                        cur.executemany('INSERT INTO bank_scans(bank,page,img) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',((name,int(k),base64.b64decode(v)) for k,v in pages.items()))
+        return jsonify(ungraded=sum(r['correct']<0 for r in data),bank=name,total=len(rows),added=len(new),skipped=len(rows)-len(new),
                        notes=sum(bool(r['note']) for r in data),sample=data[0]['stem'],
                        subjects=len({r['subject'] for r in data if r['subject']}))
 
@@ -1509,8 +1537,8 @@ html[lang="en"] nav small {
 </div>
 <button id="readyTab" class="hidden" style="background:linear-gradient(100deg,#0e3e52,#00766b);color:white;width:100%;margin:8px 0 18px" data-ar="↑  استيراد بنك جاهز  ·  JSON" data-en="↑  Import prepared bank  ·  JSON"></button>
 <div id="readyPanel" class="hidden">
-<h2 data-ar="استيراد بنك جاهز" data-en="Import prepared bank"></h2>
-<p data-ar="اختر ملف JSON الذي جهزناه هنا. تُحفظ الأسئلة فقط وتظهر للمستخدمين المسجلين. لن يُستدعى Gemini." data-en="Select a prepared JSON file. Questions are shared with signed-in users. No Gemini call."></p>
+<h2 data-ar="استيراد بنك جاهز · V2" data-en="Import prepared bank"></h2>
+<p data-ar="اختر ملف JSON الذي جهزناه هنا. تُحفظ الأسئلة وصفحاتها المرفقة وتظهر للمستخدمين المسجلين. لن يُستدعى Gemini." data-en="Select a prepared JSON file. Questions are shared with signed-in users. No Gemini call."></p>
 <input type="file" id="readyFile" accept=".json,application/json" aria-label="JSON">
 <div id="readySummary" aria-live="polite"></div>
 <button id="confirmBank" class="hidden" data-ar="تأكيد الاستيراد" data-en="Confirm import"></button>
@@ -2144,18 +2172,40 @@ html[lang="en"] nav small {
     const options=node('div'),feedback=node('div'),pager=node('div','','pair');
     feedback.setAttribute('aria-live','polite');
     box.replaceChildren(head,stem,options,feedback,pager);
+    if(q.scan_count){
+      const details=node('details'),summary=node('summary',tr('عرض صفحة السؤال والرسوم','Source page and figures'));
+      details.style.cssText='padding:12px;background:var(--soft,#edf6f5);margin:12px 0;border-radius:12px;cursor:pointer';
+      const img=node('img'),nav=node('div','','pair'),prev=node('button','−','secondary'),next=node('button','+','secondary'),label=node('span');
+      img.style.cssText='width:100%;display:block;margin:10px 0;cursor:zoom-in';
+      const wrap=node('div');wrap.style.overflow='auto';wrap.append(img);
+      img.onclick=()=>img.style.width=img.style.width==='100%'?'210%':'100%';
+      let pg=q.figure||q.page;
+      function show(n){pg=n;label.textContent='PDF '+n;prev.disabled=n<=1;next.disabled=n>=q.scan_count;img.src='/api/banks/scan/'+id+'/'+n;img.alt='PDF '+n}
+      prev.onclick=()=>show(pg-1);next.onclick=()=>show(pg+1);
+      nav.append(prev,next);details.append(summary,label,wrap,nav);
+      for(const n of [q.page,q.figure].filter(Boolean)){const b=node('button','PDF '+n,'secondary');b.onclick=()=>show(n);details.append(b)}
+      details.ontoggle=()=>{if(details.open&&!img.src)show(pg)};
+      details.open=!!q.figure||q.review||q.number>100;
+      box.insertBefore(node('small',tr('النص من قراءة آلية. راجع الصورة عند الشك.','OCR transcript. Check the scan if unclear.')),stem);
+      box.insertBefore(details,options)
+    }
     q.choices.forEach((opt,j)=>{
       const btn=node('button',String.fromCharCode(65+j)+'. '+opt,'secondary option');btn.dir=/^[\u0600-\u06ff]/.test(opt)?'rtl':'ltr';
       btn.onclick=run(async()=>{
         const buttons=Array.from(options.children);buttons.forEach(b=>b.disabled=true);
         try{
           const a=await api('/api/banks/item/'+id,'POST',{index:j});
+          if(a.correct<0){
+            btn.style.outline='2px solid #388caa';feedback.className='box';
+            feedback.replaceChildren(node('strong',tr('اخترت ','Selected ')+String.fromCharCode(65+j)),node('p',tr('لا يوجد مفتاح واضح لهذا السؤال. لم يُحتسب اختيارك صح أو خطأ.','No clear key. This question is ungraded.')),node('p',a.note||''));
+            feedback.scrollIntoView({block:'nearest'});return
+          }
           buttons[a.correct].className='option correct';
           if(!a.right)btn.className='option wrong';
-          const title=node('strong',(a.right?tr('إجابة صحيحة','Correct'):tr('إجابة غير صحيحة','Incorrect'))+' · '+tr('مفتاح البنك ','Bank key ')+String.fromCharCode(65+a.correct));
+          const title=node('strong',q.scan_count?(a.right?tr('اختيارك يطابق النسخة','Matches the study copy'):tr('اختيارك يختلف عن النسخة','Differs from the study copy'))+' · '+String.fromCharCode(65+a.correct):(a.right?tr('إجابة صحيحة','Correct'):tr('إجابة غير صحيحة','Incorrect'))+' · '+tr('مفتاح البنك ','Bank key ')+String.fromCharCode(65+a.correct));
           const note=node('p',a.note||tr('لا يوجد توضيح مرفق بهذا السؤال في البيانات المحفوظة.','No explanation stored for this question.'));
           note.dir='auto';feedback.className='box';
-          feedback.replaceChildren(title,node('p',q.bank+' · PDF '+q.page),node('b',tr('التوضيح من البنك','Bank explanation')),note);
+          feedback.replaceChildren(title,node('p',q.bank+' · PDF '+q.page),node('b',tr('ملاحظة المصدر','Source note')),note);
           feedback.scrollIntoView({block:'nearest'})
         }catch(e){buttons.forEach(b=>b.disabled=false);throw e}
       });options.append(btn)
@@ -2172,18 +2222,19 @@ html[lang="en"] nav small {
     const file=$('readyFile').files[0],panel=$('readySummary');
     $('confirmBank').classList.add('hidden');$('openBank').classList.add('hidden');panel.replaceChildren();
     if(!file)return;
-    if(file.size>16*1024*1024)throw Error(tr('الحد 16 ميجابايت','Maximum 16 MB'));
+    if(file.size>44*1024*1024)throw Error(tr('الحد 44 ميجابايت','Maximum 44 MB'));
     let data;
     try{data=JSON.parse(await file.text())}catch{throw Error(tr('اختر ملف JSON صالحًا','Invalid JSON'))}
     panel.textContent=text[lang].working;
     let r;
-    try{r=await api('/api/banks/ready','POST',data)}catch(err){panel.textContent='';throw err}
+    const preview=data.pages?{...data,pages:{},page_count:Object.keys(data.pages).length}:data;
+    try{r=await api('/api/banks/ready','POST',preview)}catch(err){panel.textContent='';throw err}
     if(file!==$('readyFile').files[0])return;
     prepared=data;opened=r.bank;
     const card=node('div','','box');
     card.append(node('strong',r.bank),node('p',tr('عدد الأسئلة ','Questions ')+r.total+' · '+tr('التخصصات ','Specialties ')+r.subjects),
       node('p',tr('جديد ','New ')+r.added+' · '+tr('مكرر ','Duplicates ')+r.skipped+' · '+tr('مع ملاحظات ','With notes ')+r.notes),
-      node('small',tr('معاينة أول سؤال','First question')),node('p',r.sample));
+      node('p',tr('بدون تصحيح تلقائي ','Unscored ')+r.ungraded),node('small',tr('معاينة أول سؤال','First question')),node('p',r.sample));
     panel.replaceChildren(card);
     $(r.added?'confirmBank':'openBank').classList.remove('hidden')
   });
