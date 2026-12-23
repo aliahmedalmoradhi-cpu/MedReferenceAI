@@ -94,6 +94,7 @@ class InMemoryDB:
         self.chats: list[dict] = []
         self.usage: dict[tuple[int, str], int] = {}
         self.auth_attempts: dict[str, dict] = {}
+        self.settings: dict[str, str] = {}
 
     def seed_user(self, email: str, password: str, *, role: str = "doctor", paid: int = 0) -> dict:
         self._seq["users"] += 1
@@ -119,6 +120,17 @@ class InMemoryDB:
         if q_low == "select 1":
             return FakeResult([{"?column?": 1}])
         if q_low.startswith("set local search_path"):
+            return FakeResult()
+
+        # App settings
+        if "select value from app_settings where key=%s" in q_low:
+            (key,) = params
+            if key in self.settings:
+                return FakeResult([{"value": self.settings[key]}])
+            return FakeResult([])
+        if q_low.startswith("insert into app_settings(key,value)"):
+            key, val = params
+            self.settings[key] = val
             return FakeResult()
 
         # Users
@@ -749,6 +761,71 @@ def test_multi_library_search_respects_isolation_and_cites_each_file(env, monkey
     assert res["sources"][0]["filename"] in {"neuro_book.txt", "icu_mg.txt"}
 
 
+def test_external_registration_admin_toggle_and_rate_limit(env, monkeypatch):
+    monkeypatch.delenv("ALLOW_REGISTRATION", raising=False)
+    monkeypatch.setenv("MAX_SIGNUPS_PER_IP_HOUR", "2")
+
+    anon = medref.app.test_client()
+    # Registration is enabled by default for external doctors & researchers
+    assert anon.get("/api/config").get_json()["allow_registration"] is True
+
+    # External doctor registers and immediately uploads to private library
+    ext = medref.app.test_client()
+    r1 = ext.post(
+        "/api/auth",
+        json={"email": "ext.doc1@clinic.org", "password": "ExternalPass123!", "role": "doctor", "register": True},
+    )
+    assert r1.status_code == 200
+    assert r1.get_json()["role"] == "doctor"
+    me = ext.get("/api/me").get_json()["user"]
+    assert me["email"] == "ext.doc1@clinic.org"
+    assert me["role"] == "doctor"
+    assert me["admin"] == 0
+
+    up = ext.post(
+        "/api/books",
+        data={"file": (BytesIO(b"External physician private case notes on acute coronary syndrome."), "acs.txt")},
+        content_type="multipart/form-data",
+    )
+    assert up.status_code == 200
+    assert up.get_json()["scope"] == "private"
+
+    # Non-admin cannot access /api/admin/settings
+    assert ext.get("/api/admin/settings").status_code == 403
+    assert ext.patch("/api/admin/settings", json={"allow_registration": False}).status_code == 403
+
+    # Admin toggles registration OFF -> blocks external signups immediately
+    admin_c = env["login"]("admin@medref.test", "AdminPassword123!")
+    off = admin_c.patch("/api/admin/settings", json={"allow_registration": False})
+    assert off.status_code == 200
+    assert off.get_json()["allow_registration"] is False
+    assert anon.get("/api/config").get_json()["allow_registration"] is False
+
+    blocked = medref.app.test_client().post(
+        "/api/auth",
+        json={"email": "blocked@clinic.org", "password": "ExternalPass123!", "role": "doctor", "register": True},
+    )
+    assert blocked.status_code == 403
+
+    # Admin toggles registration back ON -> second external signup succeeds, third hits IP hourly cap (2)
+    on = admin_c.patch("/api/admin/settings", json={"allow_registration": True})
+    assert on.status_code == 200
+    assert on.get_json()["allow_registration"] is True
+
+    r2 = medref.app.test_client().post(
+        "/api/auth",
+        json={"email": "ext.res2@clinic.org", "password": "ExternalPass123!", "role": "researcher", "register": True},
+    )
+    assert r2.status_code == 200
+    assert r2.get_json()["role"] == "researcher"
+
+    r3 = medref.app.test_client().post(
+        "/api/auth",
+        json={"email": "ext.doc3@clinic.org", "password": "ExternalPass123!", "role": "doctor", "register": True},
+    )
+    assert r3.status_code == 429
+
+
 def test_home_page_renders_with_upgrade_elements(env):
     client = medref.app.test_client()
     resp = client.get("/")
@@ -756,6 +833,7 @@ def test_home_page_renders_with_upgrade_elements(env):
     html = resp.get_data(as_text=True)
     assert 'id="quickUpload"' in html
     assert 'id="quickAdminUsers"' in html
+    assert 'id="allowRegToggle"' in html
     assert 'id="privateDocs"' in html
     assert 'id="publicDocs"' in html
     assert 'id="enableOcr"' in html
