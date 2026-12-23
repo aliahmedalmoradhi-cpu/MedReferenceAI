@@ -269,6 +269,12 @@ class InMemoryDB:
                 and ((b["scope"] == "public" and b["owner_id"] is None) or (b["scope"] == "private" and b["owner_id"] == uid))
             ]
             return FakeResult(rows)
+        if "select count(*) as n from books where scope='private' and owner_id=%s" in q_low:
+            (uid,) = params
+            n = sum(1 for b in self.books if b["scope"] == "private" and b["owner_id"] == uid)
+            return FakeResult([{"n": n}])
+        if "from bank_items group by bank" in q_low:
+            return FakeResult([])
         if "from books where coalesce(scope,'public')='public' and owner_id is null" in q_low:
             rows = [dict(b) for b in self.books if b["scope"] == "public" and b["owner_id"] is None]
             return FakeResult(sorted(rows, key=lambda r: r["title"].lower()))
@@ -826,11 +832,143 @@ def test_external_registration_admin_toggle_and_rate_limit(env, monkeypatch):
     assert r3.status_code == 429
 
 
+def test_free_plan_limits_and_admin_pro_activation(env, monkeypatch):
+    monkeypatch.delenv("ALLOW_REGISTRATION", raising=False)
+    monkeypatch.setattr(
+        medref,
+        "gemini_request",
+        lambda model, method, payload: {
+            "candidates": [
+                {"content": {"parts": [{"text": json.dumps({"text": "ECG report: Normal sinus rhythm at 72 bpm."})}]}}
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        medref,
+        "generate",
+        lambda prompt, payload, board=False: json.dumps({"claims": []}),
+    )
+
+    # 1. External visitor registers freely -> lands on Free (limited) tier
+    visitor = medref.app.test_client()
+    reg = visitor.post(
+        "/api/auth",
+        json={"email": "free.doc@clinic.org", "password": "FreeDoctorPass123!", "role": "doctor", "register": True},
+    )
+    assert reg.status_code == 200
+    me_free = visitor.get("/api/me").get_json()["user"]
+    assert me_free["plan"] == "free"
+    assert me_free["is_pro"] is False
+    assert me_free["limits"]["daily_quota"] == 5
+    assert me_free["limits"]["max_private_files"] == 2
+    free_uid = me_free["id"]
+
+    # 2. Free user can upload up to 2 private text/docx/PDF files
+    up1 = visitor.post(
+        "/api/books",
+        data={"file": (BytesIO(b"First free private medical note on diabetes mellitus."), "note1.txt")},
+        content_type="multipart/form-data",
+    )
+    assert up1.status_code == 200
+    b1_id = up1.get_json()["book_id"]
+
+    up2 = visitor.post(
+        "/api/books",
+        data={"file": (BytesIO(b"Second free private medical note on hypertension management."), "note2.txt")},
+        content_type="multipart/form-data",
+    )
+    assert up2.status_code == 200
+
+    # 3. Free user is blocked (403, pro_required=True) on 3rd file, image/OCR, summary, slides, multi-library, and banks
+    up3 = visitor.post(
+        "/api/books",
+        data={"file": (BytesIO(b"Third file should exceed the free two-file limit cleanly."), "note3.txt")},
+        content_type="multipart/form-data",
+    )
+    assert up3.status_code == 403
+    assert up3.get_json()["pro_required"] is True
+
+    img_free = visitor.post(
+        "/api/books",
+        data={"file": (BytesIO(_sample_png()), "ecg.png")},
+        content_type="multipart/form-data",
+    )
+    assert img_free.status_code == 403
+    assert img_free.get_json()["pro_required"] is True
+
+    sum_free = visitor.post(
+        "/api/ask",
+        json={"question": "diabetes", "book": b1_id, "lang": "en", "mode": "summary"},
+    )
+    assert sum_free.status_code == 403
+    assert sum_free.get_json()["pro_required"] is True
+
+    slides_free = visitor.post(
+        "/api/ask",
+        json={"question": "diabetes", "book": b1_id, "lang": "en", "mode": "slides", "count": 10},
+    )
+    assert slides_free.status_code == 403
+    assert slides_free.get_json()["pro_required"] is True
+
+    multi_free = visitor.post(
+        "/api/ask",
+        json={"question": "diabetes", "book": "all", "lang": "en", "mode": "ask"},
+    )
+    assert multi_free.status_code == 403
+    assert multi_free.get_json()["pro_required"] is True
+
+    banks_free = visitor.get("/api/banks")
+    assert banks_free.status_code == 403
+    assert banks_free.get_json()["pro_required"] is True
+
+    # Free user CAN still ask single-book medical questions
+    ask_free = visitor.post(
+        "/api/ask",
+        json={"question": "diabetes", "book": b1_id, "lang": "en", "mode": "ask"},
+    )
+    assert ask_free.status_code == 200
+
+    # 4. Admin activates Pro for this user from the Admin panel
+    admin_c = env["login"]("admin@medref.test", "AdminPassword123!")
+    activate = admin_c.patch(f"/api/admin/users/{free_uid}", json={"paid": True})
+    assert activate.status_code == 200
+    assert activate.get_json()["paid"] == 1
+
+    # 5. Immediately (without re-login), user now has Pro and all features unlock!
+    me_pro = visitor.get("/api/me").get_json()["user"]
+    assert me_pro["plan"] == "pro"
+    assert me_pro["is_pro"] is True
+    assert me_pro["limits"]["daily_quota"] == 200
+
+    assert visitor.post(
+        "/api/books",
+        data={"file": (BytesIO(_sample_png()), "ecg.png")},
+        content_type="multipart/form-data",
+    ).status_code == 200
+    assert visitor.post(
+        "/api/ask",
+        json={"question": "diabetes", "book": b1_id, "lang": "en", "mode": "summary"},
+    ).status_code == 200
+    assert visitor.post(
+        "/api/ask",
+        json={"question": "diabetes", "book": "all", "lang": "en", "mode": "ask"},
+    ).status_code == 200
+    assert visitor.get("/api/banks").status_code == 200
+
+    # 6. Admin revokes Pro -> restrictions immediately re-apply
+    revoke = admin_c.patch(f"/api/admin/users/{free_uid}", json={"paid": False})
+    assert revoke.status_code == 200
+    assert visitor.get("/api/banks").status_code == 403
+
+
 def test_home_page_renders_with_upgrade_elements(env):
     client = medref.app.test_client()
     resp = client.get("/")
     assert resp.status_code == 200
     html = resp.get_data(as_text=True)
+    assert 'id="authTabs"' in html
+    assert 'id="planBanner"' in html
+    assert 'id="userSearch"' in html
     assert 'id="quickUpload"' in html
     assert 'id="quickAdminUsers"' in html
     assert 'id="allowRegToggle"' in html
