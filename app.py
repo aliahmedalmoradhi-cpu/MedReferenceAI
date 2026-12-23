@@ -36,6 +36,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from document_processor import (
     DocumentProcessingError,
     SUPPORTED_EXTENSIONS,
+    detect_file_type,
     process_uploaded_file,
     sanitize_filename,
 )
@@ -484,6 +485,34 @@ def is_admin(user_row) -> bool:
     return user_role(user_row) == "admin"
 
 
+def is_pro(user_row) -> bool:
+    """Admins and paid users have full Pro access; newly registered users start on Free."""
+    if not user_row:
+        return False
+    return bool(user_row.get("paid")) or is_admin(user_row)
+
+
+def plan_limits(user_row) -> dict:
+    pro = is_pro(user_row)
+    free_quota = max(1, int(os.getenv("FREE_DAILY_QUOTA", "5")))
+    pro_quota = max(10, int(os.getenv("PRO_DAILY_QUOTA", "200")))
+    free_files = max(1, int(os.getenv("FREE_MAX_PRIVATE_FILES", "2")))
+    free_mb = max(1, int(os.getenv("FREE_MAX_UPLOAD_MB", "10")))
+    return {
+        "plan": "pro" if pro else "free",
+        "is_pro": pro,
+        "daily_quota": pro_quota if pro else free_quota,
+        "max_private_files": None if pro else free_files,
+        "max_upload_mb": 50 if pro else free_mb,
+        "ocr_enabled": pro,
+        "images_enabled": pro,
+        "summary_enabled": pro,
+        "slides_enabled": pro,
+        "banks_enabled": pro,
+        "multi_library_search": pro,
+    }
+
+
 def can_manage_book(user_row, book_row) -> bool:
     """Private files belong exclusively to their owner; public library belongs to admins."""
     if not user_row or not book_row:
@@ -541,7 +570,7 @@ def current_user():
         return conn.execute("SELECT * FROM users WHERE id=%s AND generation=%s", (user_id,session.get("gen"))).fetchone()
 
 
-def require_auth(admin: bool = False, roles: tuple[str, ...] | None = None):
+def require_auth(admin: bool = False, roles: tuple[str, ...] | None = None, pro: bool = False):
     def decorator(fn):
         @wraps(fn)
         def wrapped(*args, **kwargs):
@@ -552,6 +581,11 @@ def require_auth(admin: bool = False, roles: tuple[str, ...] | None = None):
                 return jsonify(error="Administrator access required / يتطلب صلاحية المدير"), 403
             if roles is not None and user_role(user) not in roles:
                 return jsonify(error="Insufficient role permissions / لا تملك الصلاحية المطلوبة"), 403
+            if pro and not is_pro(user):
+                return jsonify(
+                    error="هذه الميزة متاحة لحسابات Pro فقط. تواصل مع إدارة المنصة لتفعيل Pro / This feature requires a Pro account. Contact the administrator to activate Pro.",
+                    pro_required=True,
+                ), 403
             return fn(user, *args, **kwargs)
         return wrapped
     return decorator
@@ -768,7 +802,7 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
             raise AIServiceError('تعذّرت قراءة الصفحة. جرّب إدخال السؤال يدويًا.')
 
     @app.get('/api/banks')
-    @require_auth()
+    @require_auth(pro=True)
     def catalog(user):
         with db() as c:
             return jsonify(c.execute("SELECT bank,count(*) AS total FROM bank_items GROUP BY bank ORDER BY bank").fetchall())
@@ -857,13 +891,13 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
         return jsonify(saved=len(rows))
 
     @app.get('/api/banks/questions')
-    @require_auth()
+    @require_auth(pro=True)
     def bank_questions(user):
         with db() as c:
             return jsonify([r['id'] for r in c.execute('SELECT id FROM bank_items WHERE bank=%s AND (%s::text IS NULL OR subject=%s) AND (%s::text IS NULL OR topic=%s) ORDER BY page,number,id',(request.args.get('bank'),*(request.args.get('subject') or None,)*2,*(request.args.get('topic') or None,)*2))])
 
     @app.get('/api/banks/scan/<int:item>/<int:page>')
-    @require_auth()
+    @require_auth(pro=True)
     def bank_scan(user,item,page):
         with db() as c:
             row=c.execute('SELECT img FROM bank_scans JOIN bank_items USING(bank) WHERE bank_items.id=%s AND bank_scans.page=%s',(item,page)).fetchone()
@@ -871,7 +905,7 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
         return bytes(row['img']),200,{'Content-Type':'image/webp','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}
 
     @app.route('/api/banks/item/<int:item>',methods=['GET','POST'])
-    @require_auth()
+    @require_auth(pro=True)
     def bank_item(user,item):
         with db() as c:
             r=c.execute('SELECT * FROM bank_items WHERE id=%s',(item,)).fetchone()
@@ -897,7 +931,7 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
         return jsonify(stem=str(vision(data,False).get('stem') or '')[:6000])
 
     @app.post('/api/banks/match')
-    @require_auth()
+    @require_auth(pro=True)
     def match_bank(user):
         q=bank_norm(str(request.get_json().get('stem',''))[:6000])
         if len(q)<5:abort(400,'اكتب نص السؤال كاملًا')
@@ -993,13 +1027,13 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
                        subjects=len({r['subject'] for r in data if r['subject']}))
 
     @app.get('/api/banks/subjects')
-    @require_auth()
+    @require_auth(pro=True)
     def bank_subjects(user):
         with db() as c:
             return jsonify(c.execute("""SELECT subject,topic,count(*) AS n FROM bank_items
              WHERE bank=%s AND subject<>'' GROUP BY subject,topic ORDER BY subject,topic""",(request.args.get('bank'),)).fetchall())
 
-register_banks(app,db,require_auth,gemini_request,AIServiceError)
+register_banks(app, lambda: db(), require_auth, lambda *a, **kw: gemini_request(*a, **kw), AIServiceError)
 
 HTML = r"""<!doctype html>
 <html lang="ar" dir="rtl">
@@ -1708,22 +1742,65 @@ html[lang="en"] nav small {
 .quick-card.admin-shortcut{border-color:var(--line)}
 .quick-card.admin-shortcut .q-icon{background:#eee9ff;color:#543c96}
 .dark .quick-card.admin-shortcut .q-icon{background:#2d2549;color:#cfc2ff}
+.auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:16px 0 6px}
+.auth-tabs button{min-height:42px;padding:9px 10px;font-size:14px}
+.plan-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+.plan-card{border:1px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:13px;line-height:1.55}
+.plan-card.pro{border-color:var(--accent)}
+.plan-card strong{display:block;margin-bottom:5px;font-size:14px}
+.plan-card ul{margin:0;padding-inline-start:18px;color:var(--muted)}
+.pro-pill{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:.4px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b66;margin-inline-start:6px;vertical-align:middle}
+.dark .pro-pill{background:#4b3714;color:#fde68a}
+.badge-pro{background:#d1fae5;color:#065f46}
+.dark .badge-pro{background:#12443a;color:#86efac}
+.badge-free{background:#e2e8f0;color:#334155}
+.dark .badge-free{background:#283c47;color:#cbd5e1}
+nav .tool{position:relative}
+nav .tool.locked{opacity:.78;border-style:dashed}
+nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:800;background:#fef3c7;color:#92400e;border:1px solid #f59e0b66}
+.dark nav .tool .lock-tag{background:#4b3714;color:#fde68a}
+.plan-banner{margin:14px 0 0;padding:14px 16px;border-radius:16px;background:var(--panel);border:1px solid #f59e0b80;box-shadow:var(--shadow);font-size:13.5px;line-height:1.6}
+.plan-banner strong{display:block;font-size:14.5px;margin-bottom:4px}
+@media (max-width:560px){.plan-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
 <header><div class="brand"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
 <main>
 <section id="auth" class="card auth-card">
 <h1 data-ar="مساعدك الطبي الموثّق" data-en="Your evidence-based medical assistant">مساعدك الطبي الموثّق</h1>
-<p class="muted" data-ar="مساحة بحث طبي للأطباء — إجابات مرتبطة بالمراجع التي تختارها." data-en="A medical research workspace for physicians — answers grounded in selected references.">مساحة بحث طبي للأطباء — إجابات مرتبطة بالمراجع التي تختارها.</p>
+<p class="muted" data-ar="سجّل الدخول أو أنشئ حساباً مجانياً للوصول للمراجع الطبية الموثّقة." data-en="Sign in or create a free account to access evidence-based medical references.">سجّل الدخول أو أنشئ حساباً مجانياً للوصول للمراجع الطبية الموثّقة.</p>
 <div class="warning" data-ar="للتعليم والبحث الطبي فقط. لا تستخدمه لاتخاذ قرار علاجي منفرد، ولا تدخل أي بيانات تعريفية للمرضى." data-en="For medical education and research only. Do not use as a sole basis for clinical decisions or enter identifiable patient data.">للتعليم والبحث الطبي فقط. لا تستخدمه لاتخاذ قرار علاجي منفرد، ولا تدخل أي بيانات تعريفية للمرضى.</div>
-<form id="login" class="stack" style="margin-top:16px">
+<div id="authTabs" class="auth-tabs hidden">
+<button id="tabSignIn" type="button" data-ar="تسجيل الدخول" data-en="Sign in">تسجيل الدخول</button>
+<button id="tabSignUp" type="button" class="secondary" data-ar="حساب مجاني جديد" data-en="New free account">حساب مجاني جديد</button>
+</div>
+<form id="login" class="stack" style="margin-top:14px">
 <div class="field"><label for="email">Email</label><input id="email" type="email" autocomplete="username" maxlength="254" required placeholder="doctor@example.com"></div>
 <div class="field"><label for="password" data-ar="كلمة المرور" data-en="Password">كلمة المرور</label><input id="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required placeholder="10–128 characters"></div>
-<div id="roleField" class="field hidden"><label for="regRole" data-ar="الدور (عند إنشاء الحساب)" data-en="Role (for registration)">الدور (عند إنشاء الحساب)</label><select id="regRole"><option value="doctor" data-ar="طبيب (Doctor)" data-en="Doctor">طبيب (Doctor)</option><option value="researcher" data-ar="باحث (Researcher)" data-en="Researcher">باحث (Researcher)</option></select></div>
+<div id="roleField" class="field hidden"><label for="regRole" data-ar="الدور (طبيب أو باحث)" data-en="Role (Doctor or Researcher)">الدور (طبيب أو باحث)</label><select id="regRole"><option value="doctor" data-ar="طبيب (Doctor)" data-en="Doctor">طبيب (Doctor)</option><option value="researcher" data-ar="باحث (Researcher)" data-en="Researcher">باحث (Researcher)</option></select></div>
 <button id="signIn" type="submit" data-ar="دخول" data-en="Sign in">دخول</button>
-<button id="register" type="button" class="secondary hidden" data-ar="إنشاء حساب جديد" data-en="Create new account">إنشاء حساب جديد</button>
+<button id="register" type="button" class="secondary hidden" data-ar="إنشاء حساب مجاني" data-en="Create free account">إنشاء حساب مجاني</button>
 <p id="registrationNote" class="small"></p>
-</form></section>
+</form>
+<div class="plan-grid">
+<div class="plan-card">
+<strong data-ar="الباقة المجانية (محدودة)" data-en="Free Plan (Limited)">الباقة المجانية (محدودة)</strong>
+<ul>
+<li data-ar="5 أسئلة طبية يومياً من المراجع" data-en="5 medical questions/day">5 أسئلة طبية يومياً من المراجع</li>
+<li data-ar="المكتبة الطبية العامة" data-en="Public medical library">المكتبة الطبية العامة</li>
+<li data-ar="رفع ملفين خاصين (حتى 10 ميجابايت)" data-en="2 private files (up to 10 MB)">رفع ملفين خاصين (حتى 10 ميجابايت)</li>
+</ul>
+</div>
+<div class="plan-card pro">
+<strong><span data-ar="باقة Pro" data-en="Pro Plan">باقة Pro</span><span class="pro-pill">PRO</span></strong>
+<ul>
+<li data-ar="200 طلب يومياً · رفع غير محدود (50 ميجابايت)" data-en="200 requests/day · Unlimited uploads (50 MB)">200 طلب يومياً · رفع غير محدود (50 ميجابايت)</li>
+<li data-ar="التلخيص ومراجعة البورد والعروض .pptx وبنوك الأسئلة" data-en="Summaries, Board Review, .pptx slides &amp; Question Banks">التلخيص ومراجعة البورد والعروض .pptx وبنوك الأسئلة</li>
+<li data-ar="تحليل الصور الطبية وOCR عبر Gemini (تفعيل من الإدارة)" data-en="Medical Image &amp; PDF OCR via Gemini (Admin activated)">تحليل الصور الطبية وOCR عبر Gemini (تفعيل من الإدارة)</li>
+</ul>
+</div>
+</div>
+</section>
 <section id="workspace" class="workspace hidden">
 <div id="home">
 <div id="cover">
@@ -1731,19 +1808,20 @@ html[lang="en"] nav small {
 <span class="eyebrow">MEDREFERENCE / 07</span>
 <strong data-ar="مساحة البحث الطبي" data-en="Medical workspace"></strong>
 <p id="counts"></p></div>
+<div id="planBanner" class="plan-banner hidden"></div>
 <div class="quick-actions">
 <button id="quickUpload" type="button" class="quick-card">
 <span class="q-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
 <span class="q-text">
 <strong data-ar="رفع مستند أو صورة طبية" data-en="Upload medical file or image">رفع مستند أو صورة طبية</strong>
-<small data-ar="PDF (نصي وOCR) · صور PNG/JPG · مستندات Word (.docx) · ملفات نصية" data-en="PDF (text &amp; OCR) · PNG/JPG images · Word (.docx) · Text files">PDF (نصي وOCR) · صور PNG/JPG · مستندات Word (.docx) · ملفات نصية</small>
+<small id="quickUploadSub" data-ar="PDF (نصي وOCR) · صور PNG/JPG · مستندات Word (.docx) · ملفات نصية" data-en="PDF (text &amp; OCR) · PNG/JPG images · Word (.docx) · Text files">PDF (نصي وOCR) · صور PNG/JPG · مستندات Word (.docx) · ملفات نصية</small>
 </span>
 </button>
 <button id="quickAdminUsers" type="button" class="quick-card admin-shortcut hidden">
 <span class="q-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
 <span class="q-text">
-<strong data-ar="إدارة المستخدمين والأدوار" data-en="Manage users &amp; roles">إدارة المستخدمين والأدوار</strong>
-<small data-ar="إضافة الأطباء والباحثين وتعيين الصلاحيات (طبيب · باحث · مشرف)" data-en="Add physicians &amp; researchers and manage roles (Doctor · Researcher · Admin)">إضافة الأطباء والباحثين وتعيين الصلاحيات (طبيب · باحث · مشرف)</small>
+<strong data-ar="إدارة المستخدمين وتفعيل Pro" data-en="Manage users &amp; activate Pro">إدارة المستخدمين وتفعيل Pro</strong>
+<small data-ar="تفعيل أو إلغاء باقة Pro وتعيين الأدوار (طبيب · باحث · مشرف)" data-en="Activate/revoke Pro and manage roles (Doctor · Researcher · Admin)">تفعيل أو إلغاء باقة Pro وتعيين الأدوار (طبيب · باحث · مشرف)</small>
 </span>
 </button>
 </div>
@@ -1818,8 +1896,8 @@ html[lang="en"] nav small {
 <form id="upload" class="stack">
 <div class="field"><label data-ar="اسم المرجع أو الملف (اختياري)" data-en="Document title (optional)" for="title"></label><input id="title" name="title" maxlength="200" placeholder="Davidson · 24th edition / Lab Report"></div>
 <div id="uploadScopeBox" class="field hidden"><label for="uploadScope" data-ar="نطاق الحفظ" data-en="Library scope"></label><select id="uploadScope" name="scope"><option value="public" data-ar="المكتبة الطبية العامة (لجميع المستخدمين)" data-en="Public Medical Library (all users)">المكتبة الطبية العامة (لجميع المستخدمين)</option><option value="private" data-ar="مكتبتي الخاصة (لا يراها غيري)" data-en="My Private Library (only me)">مكتبتي الخاصة (لا يراها غيري)</option></select></div>
-<div class="field"><label for="file" data-ar="اختر ملفاً (PDF, PNG, JPG, DOCX, TXT حتى 50 ميجابايت)" data-en="Choose a file (PDF, PNG, JPG, DOCX, TXT up to 50 MB)"></label><input id="file" name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,application/pdf,image/png,image/jpeg,image/webp" required></div>
-<label class="check-row"><input id="enableOcr" type="checkbox" name="ocr" value="1" checked><span data-ar="تفعيل Gemini OCR لاستخراج النصوص من الصور وصفحات PDF الممسوحة ضوئياً" data-en="Enable Gemini OCR for images and scanned PDF pages"></span></label>
+<div class="field"><label id="fileLabel" for="file" data-ar="اختر ملفاً (PDF, PNG, JPG, DOCX, TXT حتى 50 ميجابايت)" data-en="Choose a file (PDF, PNG, JPG, DOCX, TXT up to 50 MB)"></label><input id="file" name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,application/pdf,image/png,image/jpeg,image/webp" required></div>
+<label id="ocrRow" class="check-row"><input id="enableOcr" type="checkbox" name="ocr" value="1" checked><span data-ar="تفعيل Gemini OCR لاستخراج النصوص من الصور وصفحات PDF الممسوحة ضوئياً" data-en="Enable Gemini OCR for images and scanned PDF pages"></span><span id="ocrProTag" class="pro-pill hidden">PRO</span></label>
 <button type="submit" data-ar="رفع ومعالجة وفهرسة الملف" data-en="Upload, process & index file">رفع ومعالجة وفهرسة الملف</button>
 </form>
 </div>
@@ -1839,18 +1917,20 @@ html[lang="en"] nav small {
 <div id="admin" class="hidden">
 <hr>
 <details id="adminUsersBox">
-<summary style="cursor:pointer;font-weight:700" data-ar="إدارة المستخدمين والأدوار (طبيب / باحث / مشرف)" data-en="Manage users & roles (Doctor / Researcher / Admin)"></summary>
+<summary style="cursor:pointer;font-weight:700" data-ar="إدارة المستخدمين وتفعيل Pro (طبيب / باحث / مشرف)" data-en="Manage users &amp; activate Pro (Doctor / Researcher / Admin)"></summary>
 <div style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
 <label class="check-row"><input id="allowRegToggle" type="checkbox"><span data-ar="السماح للمستخدمين الخارجيين بإنشاء حسابات جديدة (طبيب / باحث)" data-en="Allow external users to create new accounts (Doctor / Researcher)"></span></label>
 </div>
+<div style="margin-top:12px"><input id="userSearch" type="search" aria-label="Search users" placeholder="ابحث ببريد المستخدم لتفعيل Pro · Search user email"></div>
+<div id="usersList" style="margin-top:8px"></div>
+<hr>
 <form id="createUserForm" class="stack" style="margin-top:12px">
-<div class="field"><label for="newUserEmail" data-ar="البريد الإلكتروني" data-en="Email"></label><input id="newUserEmail" type="email" required placeholder="doctor@clinic.org"></div>
+<div class="field"><label for="newUserEmail" data-ar="إضافة مستخدم يدوياً — البريد الإلكتروني" data-en="Add user manually — Email"></label><input id="newUserEmail" type="email" required placeholder="doctor@clinic.org"></div>
 <div class="field"><label for="newUserPass" data-ar="كلمة المرور (10+ أحرف)" data-en="Password (10+ chars)"></label><input id="newUserPass" type="password" minlength="10" maxlength="128" required></div>
 <div class="field"><label for="newUserRole" data-ar="الدور" data-en="Role"></label><select id="newUserRole"><option value="doctor" data-ar="طبيب (Doctor)" data-en="Doctor">طبيب (Doctor)</option><option value="researcher" data-ar="باحث (Researcher)" data-en="Researcher">باحث (Researcher)</option><option value="admin" data-ar="مشرف (Admin)" data-en="Admin">مشرف (Admin)</option></select></div>
-<label class="check-row"><input id="newUserPaid" type="checkbox"><span data-ar="حساب Pro (حصة 200 طلب يومياً)" data-en="Pro quota (200 requests/day)"></span></label>
+<label class="check-row"><input id="newUserPaid" type="checkbox"><span data-ar="تفعيل باقة Pro مباشرةً (200 طلب يومياً + كافة الميزات)" data-en="Activate Pro immediately (200/day + all features)"></span></label>
 <button type="submit" data-ar="إضافة مستخدم" data-en="Create user">إضافة مستخدم</button>
 </form>
-<div id="usersList" style="margin-top:12px"></div>
 </details>
 </div>
 </div>
@@ -2185,7 +2265,86 @@ html[lang="en"] nav small {
     $("locate").classList.toggle("hidden", !canLocate);
   }
   $("books").onchange = () => { $("pdfPages").value=""; selected(); };
+  const PRO_TOOLS = new Set(["summary", "slides", "banks"]);
+  let authMode = "login",
+    allUsers = [];
+  function proUpgradeMessage(featureAr, featureEn) {
+    const email = meUser?.email || "";
+    const contact = meUser?.pro_contact ? tr(" (" + meUser.pro_contact + ")", " (" + meUser.pro_contact + ")") : "";
+    return tr(
+      "ميزة «" + featureAr + "» متاحة لحسابات Pro فقط. تواصل مع إدارة المنصة" + contact + " لتفعيل باقة Pro لحسابك: " + email,
+      featureEn + " requires a Pro account. Contact the administrator" + contact + " to activate Pro for: " + email
+    );
+  }
+  function applyPlanUi() {
+    if (!meUser) return;
+    const isPro = !!meUser.is_pro;
+    const lim = meUser.limits || {};
+    for (const btn of document.querySelectorAll("[data-tool]")) {
+      const id = btn.dataset.tool;
+      const locked = !isPro && PRO_TOOLS.has(id);
+      btn.classList.toggle("locked", locked);
+      let tag = btn.querySelector(".lock-tag");
+      if (locked && !tag) {
+        tag = document.createElement("span");
+        tag.className = "lock-tag";
+        tag.textContent = "🔒 PRO";
+        btn.append(tag);
+      } else if (!locked && tag) {
+        tag.remove();
+      }
+    }
+    const banner = $("planBanner");
+    if (!isPro) {
+      banner.classList.remove("hidden");
+      const contact = meUser.pro_contact ? " · " + meUser.pro_contact : "";
+      banner.replaceChildren();
+      const title = document.createElement("strong");
+      title.textContent = tr(
+        "باقتك الحالية: مجاني (Free) — ميزات محدودة",
+        "Current plan: Free (Limited features)"
+      );
+      const desc = document.createElement("div");
+      desc.textContent = tr(
+        "المتاح مجاناً: " + (lim.daily_quota || 5) + " أسئلة طبية يومياً · المكتبة العامة · رفع حتى " + (lim.max_private_files || 2) + " ملفات خاصة (" + (lim.max_upload_mb || 10) + " ميجابايت). لتفعيل باقة Pro (200 طلب يومياً + التلخيص والبورد + العروض .pptx + بنوك الأسئلة + الصور وOCR) تواصل مع المشرف واذكر بريدك: " + meUser.email + contact,
+        "Included in Free: " + (lim.daily_quota || 5) + " questions/day · Public library · up to " + (lim.max_private_files || 2) + " private files (" + (lim.max_upload_mb || 10) + " MB). Ask the administrator to activate Pro for " + meUser.email + contact
+      );
+      banner.append(title, desc);
+      $("quickUploadSub").textContent = tr(
+        "المجاني: حتى " + (lim.max_private_files || 2) + " ملفات (PDF نصي · Word · نص حتى " + (lim.max_upload_mb || 10) + " ميجابايت) · الصور وOCR لـ Pro",
+        "Free: up to " + (lim.max_private_files || 2) + " files (text PDF · Word · text up to " + (lim.max_upload_mb || 10) + " MB) · Images & OCR require Pro"
+      );
+      $("file").accept = ".pdf,.docx,.txt,.md,.csv,application/pdf";
+      $("fileLabel").textContent = tr(
+        "اختر ملفاً (PDF نصي، Word .docx، أو نص حتى " + (lim.max_upload_mb || 10) + " ميجابايت — الصور وOCR لباقة Pro)",
+        "Choose a file (text PDF, Word .docx, or text up to " + (lim.max_upload_mb || 10) + " MB — Images & OCR require Pro)"
+      );
+      $("enableOcr").checked = false;
+      $("enableOcr").disabled = true;
+      $("ocrProTag").classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+      $("file").accept = ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,application/pdf,image/png,image/jpeg,image/webp";
+      $("enableOcr").disabled = false;
+      $("ocrProTag").classList.add("hidden");
+    }
+    $("account").textContent =
+      meUser.email +
+      " · " +
+      roleLabel(meUser.role || (meUser.admin ? "admin" : "doctor")) +
+      (meUser.admin ? "" : isPro ? " · Pro ✓" : tr(" · مجاني (Free)", " · Free"));
+  }
   function openTool(id, fromHistory = false) {
+    if (meUser && !meUser.is_pro && PRO_TOOLS.has(id)) {
+      const entry = tools.find((t) => t[0] === id);
+      $("status").textContent = proUpgradeMessage(entry ? entry[1] : id, entry ? entry[2] : id);
+      $("status").scrollIntoView({ block: "nearest" });
+      if (fromHistory) {
+        mode = "home";
+        render();
+      }
+      return;
+    }
     if (!fromHistory && id !== mode && location.hash !== "#" + id)
       history.pushState(null, "", "#" + id);
     window.scrollTo(0, 0);
@@ -2267,24 +2426,33 @@ html[lang="en"] nav small {
         box.append(item);
       }
     };
-    fill("privateDocs", priv, tr("لا توجد ملفات في مكتبتك الخاصة بعد. ارفع PDF أو صورة أو مستند Word أعلاه.", "No private files yet. Upload a PDF, image, Word, or text file above."));
+    fill("privateDocs", priv, tr("لا توجد ملفات في مكتبتك الخاصة بعد. ارفع ملفاً أعلاه.", "No private files yet. Upload a file above."));
     fill("publicDocs", pub, tr("لا توجد مراجع في المكتبة الطبية العامة بعد.", "No public medical references yet."));
   }
-  async function loadUsers() {
-    if (!meUser?.admin) return;
-    const [rows, settings] = await Promise.all([
-      api("/api/admin/users"),
-      api("/api/admin/settings"),
-    ]);
-    $("allowRegToggle").checked = !!settings.allow_registration;
-    window.allowRegistration = !!settings.allow_registration;
+  function renderUsersList() {
     const box = $("usersList");
+    const q = ($("userSearch").value || "").trim().toLowerCase();
+    const filtered = allUsers.filter((u) => !q || u.email.toLowerCase().includes(q));
     box.replaceChildren();
-    for (const u of rows) {
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = tr("لا يوجد مستخدم مطابق للبحث.", "No matching users.");
+      box.append(empty);
+      return;
+    }
+    for (const u of filtered) {
       const row = document.createElement("div");
       row.className = "user-row";
-      const label = document.createElement("span");
-      label.textContent = u.email + (u.paid ? " · Pro" : "");
+      const info = document.createElement("div");
+      const emailEl = document.createElement("strong");
+      emailEl.style.fontSize = "14px";
+      emailEl.textContent = u.email + " ";
+      const planBadge = document.createElement("span");
+      const activePro = !!(u.paid || u.admin);
+      planBadge.className = "badge " + (activePro ? "badge-pro" : "badge-free");
+      planBadge.textContent = u.admin ? tr("مشرف", "Admin") : activePro ? tr("Pro مفعّل", "Pro Active") : tr("مجاني (Free)", "Free");
+      info.append(emailEl, planBadge);
       const controls = document.createElement("div");
       controls.className = "doc-actions";
       const sel = document.createElement("select");
@@ -2297,19 +2465,36 @@ html[lang="en"] nav small {
         $("status").textContent = tr("تم تحديث دور المستخدم.", "User role updated.");
         await loadUsers();
       });
-      const proBtn = document.createElement("button");
-      proBtn.type = "button";
-      proBtn.className = u.paid ? "" : "secondary";
-      proBtn.textContent = u.paid ? "Pro ✓" : tr("ترقية Pro", "Grant Pro");
-      proBtn.onclick = run(async () => {
-        await api("/api/admin/users/" + u.id, "PATCH", { paid: !u.paid });
-        $("status").textContent = tr("تم تحديث حصة المستخدم.", "User quota updated.");
-        await loadUsers();
-      });
-      controls.append(sel, proBtn);
-      row.append(label, controls);
+      controls.append(sel);
+      if (!u.admin) {
+        const proBtn = document.createElement("button");
+        proBtn.type = "button";
+        proBtn.className = u.paid ? "secondary" : "";
+        proBtn.textContent = u.paid ? tr("إلغاء Pro", "Revoke Pro") : tr("تفعيل Pro", "Activate Pro");
+        proBtn.onclick = run(async () => {
+          await api("/api/admin/users/" + u.id, "PATCH", { paid: !u.paid });
+          $("status").textContent = !u.paid
+            ? tr("تم تفعيل باقة Pro بنجاح للحساب: ", "Pro activated for: ") + u.email
+            : tr("تمت إعادة الحساب إلى الباقة المجانية: ", "Reverted to Free plan: ") + u.email;
+          await loadUsers();
+        });
+        controls.append(proBtn);
+      }
+      row.append(info, controls);
       box.append(row);
     }
+  }
+  $("userSearch").oninput = renderUsersList;
+  async function loadUsers() {
+    if (!meUser?.admin) return;
+    const [rows, settings] = await Promise.all([
+      api("/api/admin/users"),
+      api("/api/admin/settings"),
+    ]);
+    allUsers = rows;
+    $("allowRegToggle").checked = !!settings.allow_registration;
+    window.allowRegistration = !!settings.allow_registration;
+    renderUsersList();
   }
   $("allowRegToggle").onchange = run(async () => {
     const enabled = $("allowRegToggle").checked;
@@ -2320,6 +2505,7 @@ html[lang="en"] nav small {
       : tr("تم إغلاق التسجيل للمستخدمين الخارجيين.", "External registration disabled.");
   });
   function render() {
+    applyPlanUi();
     const privCount = books.filter((b) => b.scope === "private").length;
     const pubCount = books.length - privCount;
     $("counts").textContent =
@@ -2367,8 +2553,8 @@ html[lang="en"] nav small {
     $("refInfo").textContent = books.length
       ? tr("مكتبتك الخاصة", "Private") + " · " + privCount + "  |  " + tr("المكتبة العامة", "Public") + " · " + pubCount
       : tr(
-          "لا توجد ملفات بعد. يمكنك رفع PDF أو صور طبية أو مستندات Word أو ملفات نصية أدناه.",
-          "No files yet. Upload a PDF, medical image, Word document, or text file below.",
+          "لا توجد ملفات بعد. يمكنك رفع ملفاتك الطبية أدناه.",
+          "No files yet. Upload your medical files below.",
         );
     if (mode === "refs") renderLibraryLists();
     if (mode === "verify") evidence();
@@ -2380,14 +2566,15 @@ html[lang="en"] nav small {
     books = await api("/api/books");
     const select = $("books"),
       prev = select.value;
+    const isPro = !!meUser?.is_pro;
     select.replaceChildren(new Option(tr("اختر مرجعاً أو مكتبة", "Select reference or library"), ""));
     const priv = books.filter((b) => b.scope === "private");
     const pub = books.filter((b) => b.scope !== "private");
-    if (books.length > 1) {
+    if (isPro && books.length > 1) {
       select.add(new Option(tr("★ جميع المراجع المتاحة (" + books.length + ")", "★ All accessible references (" + books.length + ")"), "all"));
     }
     if (priv.length) {
-      select.add(new Option(tr("🔒 مكتبتي الخاصة فقط (" + priv.length + ")", "🔒 My Private Library (" + priv.length + ")"), "private"));
+      if (isPro) select.add(new Option(tr("🔒 مكتبتي الخاصة فقط (" + priv.length + ")", "🔒 My Private Library (" + priv.length + ")"), "private"));
       const gPriv = document.createElement("optgroup");
       gPriv.label = tr("مكتبتي الخاصة", "My Private Library");
       for (const b of priv) {
@@ -2396,7 +2583,7 @@ html[lang="en"] nav small {
       select.append(gPriv);
     }
     if (pub.length) {
-      select.add(new Option(tr("📚 المكتبة الطبية العامة فقط (" + pub.length + ")", "📚 Public Medical Library (" + pub.length + ")"), "public"));
+      if (isPro) select.add(new Option(tr("📚 المكتبة الطبية العامة فقط (" + pub.length + ")", "📚 Public Medical Library (" + pub.length + ")"), "public"));
       const gPub = document.createElement("optgroup");
       gPub.label = tr("المكتبة الطبية العامة", "Public Medical Library");
       for (const b of pub) {
@@ -2404,7 +2591,7 @@ html[lang="en"] nav small {
       }
       select.append(gPub);
     }
-    if (prev && (isMultiScope(prev) || books.some((b) => String(b.id) === String(prev)))) {
+    if (prev && ((isPro && isMultiScope(prev)) || books.some((b) => String(b.id) === String(prev)))) {
       select.value = prev;
     } else if (books.length === 1) {
       select.value = String(books[0].id);
@@ -2462,14 +2649,28 @@ html[lang="en"] nav small {
       $("records").value = prev;
     render();
   }
+  function setAuthMode(nextMode) {
+    authMode = nextMode === "register" && window.allowRegistration ? "register" : "login";
+    const reg = authMode === "register";
+    $("tabSignIn").classList.toggle("secondary", reg);
+    $("tabSignUp").classList.toggle("secondary", !reg);
+    $("roleField").classList.toggle("hidden", !reg);
+    $("signIn").classList.toggle("hidden", reg);
+    $("register").classList.toggle("hidden", !reg);
+    $("password").autocomplete = reg ? "new-password" : "current-password";
+  }
+  $("tabSignIn").onclick = () => setAuthMode("login");
+  $("tabSignUp").onclick = () => setAuthMode("register");
   $("login").onsubmit = run(async () => {
-    const button = $("signIn");
+    const isReg = authMode === "register";
+    const button = isReg ? $("register") : $("signIn");
     button.disabled = true;
     try {
       await api("/api/auth", "POST", {
         email: $("email").value,
         password: $("password").value,
-        register: false,
+        role: isReg ? $("regRole").value : undefined,
+        register: isReg,
       });
       location.reload();
     } finally {
@@ -2834,22 +3035,18 @@ html[lang="en"] nav small {
     const config = await api("/api/config");
     window.allowRegistration = !!config.allow_registration;
     if (window.allowRegistration) {
-      $("register").classList.remove("hidden");
-      $("roleField").classList.remove("hidden");
+      $("authTabs").classList.remove("hidden");
+      setAuthMode("login");
     }
     translate();
     const result = await api("/api/me");
     if (result.user) {
       meUser = result.user;
       $("output").value = lang;
+      applyPlanUi();
       route();
       $("auth").classList.add("hidden");
       $("workspace").classList.remove("hidden");
-      $("account").textContent =
-        result.user.email +
-        " · " +
-        roleLabel(result.user.role || (result.user.admin ? "admin" : "doctor")) +
-        (result.user.paid && !result.user.admin ? " · Pro" : "");
       if (result.user.admin) {
         $("readyTab").classList.remove("hidden");
         $("importTab").classList.remove("hidden");
@@ -3011,6 +3208,8 @@ def me():
     if not user_row:
         return jsonify(user=None)
     role = user_role(user_row)
+    limits = plan_limits(user_row)
+    pro_contact = (os.getenv("PRO_CONTACT") or os.getenv("ADMIN_EMAIL") or "").strip()
     return jsonify(
         user={
             "id": user_row["id"],
@@ -3018,6 +3217,10 @@ def me():
             "role": role,
             "admin": 1 if role == "admin" else 0,
             "paid": user_row["paid"],
+            "plan": limits["plan"],
+            "is_pro": limits["is_pro"],
+            "limits": limits,
+            "pro_contact": pro_contact,
         }
     )
 
@@ -3140,6 +3343,7 @@ def upload_reference(user_row):
     if not uploaded or not uploaded.filename:
         return jsonify(error="Choose a file to upload / اختر ملفاً للرفع"), 400
     clean_name = sanitize_filename(uploaded.filename)
+    _, detected_type, _ = detect_file_type(clean_name)
     default_title = Path(clean_name).stem.strip()[:200] or clean_name[:200]
     title = (request.form.get("title") or "").strip()[:200] or default_title
 
@@ -3155,14 +3359,38 @@ def upload_reference(user_row):
         scope = "private"
         owner_id = user_row["id"]
 
-    enable_ocr = str(request.form.get("ocr", "1")).strip().lower() not in {"0", "false", "no"}
+    limits = plan_limits(user_row)
+    user_is_pro = limits["is_pro"]
+    if not user_is_pro and detected_type == "image":
+        return jsonify(
+            error="رفع وتحليل الصور الطبية عبر Gemini OCR متاح لحسابات Pro فقط. تواصل مع إدارة المنصة لتفعيل Pro / Medical image OCR requires a Pro account.",
+            pro_required=True,
+        ), 403
+
+    enable_ocr = user_is_pro and (str(request.form.get("ocr", "1")).strip().lower() not in {"0", "false", "no"})
     raw = uploaded.read()
-    if not raw or len(raw) > 50 * 1024 * 1024:
-        return jsonify(error="The file is empty or exceeds the 50 MB limit / الملف فارغ أو يتجاوز 50 ميغابايت"), 400
+    max_bytes = limits["max_upload_mb"] * 1024 * 1024
+    if not raw or len(raw) > max_bytes:
+        if not user_is_pro and raw and len(raw) <= 50 * 1024 * 1024:
+            return jsonify(
+                error=f"حد حجم الملف في الباقة المجانية هو {limits['max_upload_mb']} ميغابايت. اطلب تفعيل Pro للرفع حتى 50 ميغابايت / Free plan upload limit is {limits['max_upload_mb']} MB. Request Pro for up to 50 MB.",
+                pro_required=True,
+            ), 403
+        return jsonify(error=f"The file is empty or exceeds the {limits['max_upload_mb']} MB limit / الملف فارغ أو يتجاوز الحد المسموح"), 400
 
     digest = hashlib.sha256(raw).hexdigest()
     owner_key = owner_id or 0
     with db() as conn:
+        if not user_is_pro and limits["max_private_files"] is not None:
+            current_priv = conn.execute(
+                "SELECT count(*) AS n FROM books WHERE scope='private' AND owner_id=%s",
+                (user_row["id"],),
+            ).fetchone()["n"]
+            if current_priv >= limits["max_private_files"]:
+                return jsonify(
+                    error=f"الباقة المجانية تسمح بـ {limits['max_private_files']} ملفات خاصة فقط. احذف ملفاً أو اطلب من المشرف تفعيل Pro / Free plan allows up to {limits['max_private_files']} private files. Ask admin to activate Pro.",
+                    pro_required=True,
+                ), 403
         if conn.execute(
             "SELECT id FROM books WHERE scope=%s AND COALESCE(owner_id,0)=%s AND digest=%s",
             (scope, owner_key, digest),
@@ -3332,11 +3560,26 @@ def ask_reference(user_row):
     if not 1 <= len(question) <= 6000:
         return jsonify(error="Question must be 1–6000 characters"), 400
 
+    limits = plan_limits(user_row)
+    user_is_pro = limits["is_pro"]
+    if mode in {"summary", "slides"} and not user_is_pro:
+        feature_ar = "التلخيص الطبي ومراجعة البورد" if mode == "summary" else "العروض التقديمية (PowerPoint)"
+        feature_en = "Medical Summary & Board Review" if mode == "summary" else "AI Presentations (PowerPoint)"
+        return jsonify(
+            error=f"ميزة «{feature_ar}» متاحة لحسابات Pro فقط. تواصل مع إدارة المنصة لتفعيل باقة Pro / {feature_en} requires a Pro account.",
+            pro_required=True,
+        ), 403
+
     book_value = data.get("book")
     multi_scope = None
     book_id = None
     if isinstance(book_value, str) and book_value.strip().lower() in {"all", "private", "public"}:
         multi_scope = book_value.strip().lower()
+        if not user_is_pro:
+            return jsonify(
+                error="البحث الشامل في عدة مراجع دفعة واحدة متاح لحسابات Pro فقط. اختر ملفاً واحداً أو اطلب تفعيل Pro / Multi-reference search requires a Pro account. Select one file or request Pro.",
+                pro_required=True,
+            ), 403
     elif isinstance(book_value, (str, int)) and str(book_value).isdecimal():
         if len(str(book_value)) > 18 or not str(book_value).isascii():
             abort(400)
@@ -3405,14 +3648,16 @@ def ask_reference(user_row):
             )
 
         day = date.today().isoformat()
-        free_quota = max(1, int(os.getenv("FREE_DAILY_QUOTA", "5")))
-        quota = 200 if user_row["paid"] or is_admin(user_row) else free_quota
+        quota = limits["daily_quota"]
         if not conn.execute(
             "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
             "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
             (user_row["id"], day, quota),
         ).fetchone():
-            return jsonify(error=f"تم الوصول إلى الحد اليومي ({quota}) / Daily limit reached"), 429
+            return jsonify(
+                error=f"تم الوصول إلى الحد اليومي ({quota} طلبات). اطلب من المشرف تفعيل باقة Pro لرفع الحد إلى 200 طلب يومياً / Daily limit reached ({quota}). Contact admin for Pro.",
+                pro_required=not user_is_pro,
+            ), 429
 
     try:
         vector = embed([question], query=True)[0] if not bounds and semantic_on(tag) else None
@@ -3673,7 +3918,7 @@ def answer_from_reference(user_row, hits, book, question, language, fallback, mo
 
 
 @app.get("/api/history/<int:chat_id>/pptx")
-@require_auth()
+@require_auth(pro=True)
 def export_presentation(user_row, chat_id: int):
     from pptx import Presentation
     from pptx.util import Inches, Pt
