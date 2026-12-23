@@ -1678,6 +1678,17 @@ html[lang="en"] nav small {
 .check-row input[type=checkbox]{width:20px;height:20px;min-height:20px;margin:0;flex:none}
 .user-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);margin-top:8px}
 .user-row select{width:auto;min-width:130px;padding:7px 10px;min-height:36px}
+.quick-actions{display:grid;gap:10px;margin:16px 0 4px}
+.quick-card{display:flex;align-items:center;gap:14px;width:100%;text-align:start;padding:16px 18px;border-radius:18px;background:var(--panel);color:var(--ink);border:1.5px solid var(--accent);box-shadow:var(--shadow);transition:transform .2s,border-color .2s}
+.quick-card:hover{transform:translateY(-2px)}
+.quick-card .q-icon{width:46px;height:46px;flex:none;border-radius:14px;display:grid;place-items:center;background:linear-gradient(135deg,#0a716e,#0c354c);color:#fff}
+.quick-card .q-icon svg{width:24px;height:24px}
+.quick-card .q-text{min-width:0;flex:1}
+.quick-card .q-text strong{display:block;font-size:16px;color:var(--ink)}
+.quick-card .q-text small{display:block;font-weight:400;color:var(--muted);margin-top:3px;font-size:12.5px;line-height:1.45}
+.quick-card.admin-shortcut{border-color:var(--line)}
+.quick-card.admin-shortcut .q-icon{background:#eee9ff;color:#543c96}
+.dark .quick-card.admin-shortcut .q-icon{background:#2d2549;color:#cfc2ff}
 </style></head>
 <body>
 <header><div class="brand"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
@@ -1701,6 +1712,22 @@ html[lang="en"] nav small {
 <span class="eyebrow">MEDREFERENCE / 07</span>
 <strong data-ar="مساحة البحث الطبي" data-en="Medical workspace"></strong>
 <p id="counts"></p></div>
+<div class="quick-actions">
+<button id="quickUpload" type="button" class="quick-card">
+<span class="q-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
+<span class="q-text">
+<strong data-ar="رفع مستند أو صورة طبية" data-en="Upload medical file or image">رفع مستند أو صورة طبية</strong>
+<small data-ar="PDF (نصي وOCR) · صور PNG/JPG · مستندات Word (.docx) · ملفات نصية" data-en="PDF (text &amp; OCR) · PNG/JPG images · Word (.docx) · Text files">PDF (نصي وOCR) · صور PNG/JPG · مستندات Word (.docx) · ملفات نصية</small>
+</span>
+</button>
+<button id="quickAdminUsers" type="button" class="quick-card admin-shortcut hidden">
+<span class="q-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+<span class="q-text">
+<strong data-ar="إدارة المستخدمين والأدوار" data-en="Manage users &amp; roles">إدارة المستخدمين والأدوار</strong>
+<small data-ar="إضافة الأطباء والباحثين وتعيين الصلاحيات (طبيب · باحث · مشرف)" data-en="Add physicians &amp; researchers and manage roles (Doctor · Researcher · Admin)">إضافة الأطباء والباحثين وتعيين الصلاحيات (طبيب · باحث · مشرف)</small>
+</span>
+</button>
+</div>
 <h2 data-ar="أدوات البحث" data-en="Research tools"></h2>
 <nav id="tools" aria-label="Research"></nav>
 <h2 data-ar="المكتبة والمصادر" data-en="Library and sources"></h2>
@@ -2737,6 +2764,21 @@ html[lang="en"] nav small {
     $('report').textContent=tr('تم الحفظ. اضغط تدرّب أو استخرج الدفعة التالية.','Saved. Practice or import another batch.')
   });
 
+  $("quickUpload").onclick = () => {
+    openTool("refs");
+    setTimeout(() => {
+      $("uploadCard").scrollIntoView({ behavior: "smooth", block: "start" });
+      $("file").focus();
+    }, 40);
+  };
+  $("quickAdminUsers").onclick = () => {
+    openTool("refs");
+    $("adminUsersBox").open = true;
+    setTimeout(() => {
+      $("adminUsersBox").scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
+  };
+
   async function start() {
     const config = await api("/api/config");
     window.allowRegistration = !!config.allow_registration;
@@ -2763,6 +2805,7 @@ html[lang="en"] nav small {
         $("uploadShot").classList.remove("hidden");
         $("uploadScopeBox").classList.remove("hidden");
         $("admin").classList.remove("hidden");
+        $("quickAdminUsers").classList.remove("hidden");
         $("locate").classList.remove("hidden");
       }
       await Promise.all([loadBooks(), loadHistory()]);

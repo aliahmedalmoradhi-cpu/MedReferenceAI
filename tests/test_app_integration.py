@@ -754,6 +754,8 @@ def test_home_page_renders_with_upgrade_elements(env):
     resp = client.get("/")
     assert resp.status_code == 200
     html = resp.get_data(as_text=True)
+    assert 'id="quickUpload"' in html
+    assert 'id="quickAdminUsers"' in html
     assert 'id="privateDocs"' in html
     assert 'id="publicDocs"' in html
     assert 'id="enableOcr"' in html
