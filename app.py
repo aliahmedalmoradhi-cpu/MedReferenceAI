@@ -393,11 +393,13 @@ def initialize_database():
               owner_id bigint REFERENCES users ON DELETE CASCADE,day date,n int,PRIMARY KEY(owner_id,day));
             CREATE TABLE IF NOT EXISTS auth_attempts(bucket text PRIMARY KEY,n int,until bigint);
             CREATE TABLE IF NOT EXISTS admin_resets(token_hash text PRIMARY KEY,used_at bigint);
+            CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY,value text NOT NULL);
             REVOKE ALL ON ALL TABLES IN SCHEMA medref_private FROM PUBLIC;
         """)
         # Non-destructive migrations for multi-user roles, private/public library isolation,
         # multi-format document metadata, OCR stats, section citations, and Google Cloud Storage.
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY,value text NOT NULL);
             ALTER TABLE users ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'doctor';
             UPDATE users SET role='admin' WHERE admin=1 AND role<>'admin';
             UPDATE users SET role='doctor' WHERE role NOT IN ('doctor','researcher','admin');
@@ -450,6 +452,23 @@ if os.getenv("MEDREF_SKIP_DB_INIT") != "1":
 
 class AIServiceError(Exception):
     """Safe-to-display AI provider or model error."""
+
+
+def is_registration_enabled(conn=None) -> bool:
+    """Return True if external user self-registration is open.
+
+    Admin-saved setting in `app_settings` takes precedence; otherwise falls back to
+    `ALLOW_REGISTRATION` (defaulting to enabled `'1'`).
+    """
+    row = None
+    if conn is not None:
+        row = conn.execute("SELECT value FROM app_settings WHERE key=%s", ("allow_registration",)).fetchone()
+    else:
+        with db() as c:
+            row = c.execute("SELECT value FROM app_settings WHERE key=%s", ("allow_registration",)).fetchone()
+    if row is not None:
+        return str(row["value"]).strip() == "1"
+    return os.getenv("ALLOW_REGISTRATION", "1").strip() == "1"
 
 
 def user_role(user_row) -> str:
@@ -1702,7 +1721,7 @@ html[lang="en"] nav small {
 <div class="field"><label for="password" data-ar="كلمة المرور" data-en="Password">كلمة المرور</label><input id="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required placeholder="10–128 characters"></div>
 <div id="roleField" class="field hidden"><label for="regRole" data-ar="الدور (عند إنشاء الحساب)" data-en="Role (for registration)">الدور (عند إنشاء الحساب)</label><select id="regRole"><option value="doctor" data-ar="طبيب (Doctor)" data-en="Doctor">طبيب (Doctor)</option><option value="researcher" data-ar="باحث (Researcher)" data-en="Researcher">باحث (Researcher)</option></select></div>
 <button id="signIn" type="submit" data-ar="دخول" data-en="Sign in">دخول</button>
-<button id="register" type="button" class="secondary hidden" data-ar="إنشاء حساب تجريبي" data-en="Create pilot account">إنشاء حساب تجريبي</button>
+<button id="register" type="button" class="secondary hidden" data-ar="إنشاء حساب جديد" data-en="Create new account">إنشاء حساب جديد</button>
 <p id="registrationNote" class="small"></p>
 </form></section>
 <section id="workspace" class="workspace hidden">
@@ -1821,6 +1840,9 @@ html[lang="en"] nav small {
 <hr>
 <details id="adminUsersBox">
 <summary style="cursor:pointer;font-weight:700" data-ar="إدارة المستخدمين والأدوار (طبيب / باحث / مشرف)" data-en="Manage users & roles (Doctor / Researcher / Admin)"></summary>
+<div style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+<label class="check-row"><input id="allowRegToggle" type="checkbox"><span data-ar="السماح للمستخدمين الخارجيين بإنشاء حسابات جديدة (طبيب / باحث)" data-en="Allow external users to create new accounts (Doctor / Researcher)"></span></label>
+</div>
 <form id="createUserForm" class="stack" style="margin-top:12px">
 <div class="field"><label for="newUserEmail" data-ar="البريد الإلكتروني" data-en="Email"></label><input id="newUserEmail" type="email" required placeholder="doctor@clinic.org"></div>
 <div class="field"><label for="newUserPass" data-ar="كلمة المرور (10+ أحرف)" data-en="Password (10+ chars)"></label><input id="newUserPass" type="password" minlength="10" maxlength="128" required></div>
@@ -1881,6 +1903,8 @@ html[lang="en"] nav small {
       register: "إنشاء حساب تجريبي",
       registrationClosed:
         "التسجيل مغلق حالياً. اطلب من مدير المنصة إنشاء حساب لك.",
+      registrationOpen:
+        "يمكن للأطباء والباحثين إنشاء حساب جديد فوراً للاستفادة من المكتبة العامة ومكتبتهم الخاصة المعزولة.",
       csrf: "انتهت صلاحية الجلسة؛ تم تحديث الصفحة، حاول مرة أخرى.",
       searching: "جارٍ البحث داخل المرجع...",
       noAnswer:
@@ -1894,9 +1918,11 @@ html[lang="en"] nav small {
     },
     en: {
       signIn: "Sign in",
-      register: "Create pilot account",
+      register: "Create new account",
       registrationClosed:
         "Registration is currently closed. Ask the platform administrator for an account.",
+      registrationOpen:
+        "Physicians and researchers can create a new account to access the public medical library and their own isolated private library.",
       csrf: "Your session expired. The page token was refreshed; please try again.",
       searching: "Searching the selected reference...",
       noAnswer:
@@ -1917,7 +1943,7 @@ html[lang="en"] nav small {
     });
     $("language").textContent = lang === "ar" ? "English" : "العربية";
     $("registrationNote").textContent = window.allowRegistration
-      ? ""
+      ? text[lang].registrationOpen
       : text[lang].registrationClosed;
   }
   $("language").onclick = () => {
@@ -2246,7 +2272,12 @@ html[lang="en"] nav small {
   }
   async function loadUsers() {
     if (!meUser?.admin) return;
-    const rows = await api("/api/admin/users");
+    const [rows, settings] = await Promise.all([
+      api("/api/admin/users"),
+      api("/api/admin/settings"),
+    ]);
+    $("allowRegToggle").checked = !!settings.allow_registration;
+    window.allowRegistration = !!settings.allow_registration;
     const box = $("usersList");
     box.replaceChildren();
     for (const u of rows) {
@@ -2254,6 +2285,8 @@ html[lang="en"] nav small {
       row.className = "user-row";
       const label = document.createElement("span");
       label.textContent = u.email + (u.paid ? " · Pro" : "");
+      const controls = document.createElement("div");
+      controls.className = "doc-actions";
       const sel = document.createElement("select");
       for (const r of ["doctor", "researcher", "admin"]) {
         sel.add(new Option(roleLabel(r), r));
@@ -2264,10 +2297,28 @@ html[lang="en"] nav small {
         $("status").textContent = tr("تم تحديث دور المستخدم.", "User role updated.");
         await loadUsers();
       });
-      row.append(label, sel);
+      const proBtn = document.createElement("button");
+      proBtn.type = "button";
+      proBtn.className = u.paid ? "" : "secondary";
+      proBtn.textContent = u.paid ? "Pro ✓" : tr("ترقية Pro", "Grant Pro");
+      proBtn.onclick = run(async () => {
+        await api("/api/admin/users/" + u.id, "PATCH", { paid: !u.paid });
+        $("status").textContent = tr("تم تحديث حصة المستخدم.", "User quota updated.");
+        await loadUsers();
+      });
+      controls.append(sel, proBtn);
+      row.append(label, controls);
       box.append(row);
     }
   }
+  $("allowRegToggle").onchange = run(async () => {
+    const enabled = $("allowRegToggle").checked;
+    const res = await api("/api/admin/settings", "PATCH", { allow_registration: enabled });
+    window.allowRegistration = !!res.allow_registration;
+    $("status").textContent = res.allow_registration
+      ? tr("تم فتح التسجيل للمستخدمين الخارجيين.", "External registration enabled.")
+      : tr("تم إغلاق التسجيل للمستخدمين الخارجيين.", "External registration disabled.");
+  });
   function render() {
     const privCount = books.filter((b) => b.scope === "private").length;
     const pubCount = books.length - privCount;
@@ -2831,7 +2882,7 @@ def csrf_token_endpoint():
 def config():
     return jsonify(
         app_name=APP_NAME,
-        allow_registration=os.getenv("ALLOW_REGISTRATION", "0") == "1",
+        allow_registration=is_registration_enabled(),
         billing_enabled=False,
         medical_education_only=True,
         supported_extensions=sorted(SUPPORTED_EXTENSIONS.keys()),
@@ -2839,6 +2890,22 @@ def config():
         roles=list(VALID_ROLES),
         ocr_enabled=bool(os.getenv("GEMINI_API_KEY", "").strip()),
     )
+
+
+@app.route("/api/admin/settings", methods=["GET", "PATCH"])
+@require_auth(admin=True)
+def admin_settings(user_row):
+    with db() as conn:
+        if request.method == "PATCH":
+            data = get_json_object()
+            if "allow_registration" in data:
+                val = "1" if bool(data["allow_registration"]) else "0"
+                conn.execute(
+                    "INSERT INTO app_settings(key,value) VALUES(%s,%s) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("allow_registration", val),
+                )
+        return jsonify(allow_registration=is_registration_enabled(conn))
 
 
 @app.cli.command("sync-vectors")
@@ -2879,8 +2946,6 @@ def authenticate():
         return jsonify(error="Password must be 10–128 characters / كلمة المرور من 10 إلى 128 حرفاً"), 400
 
     register = data.get("register") is True
-    if register and os.getenv("ALLOW_REGISTRATION", "0") != "1":
-        return jsonify(error="Registration is closed for this private pilot. Contact the administrator / التسجيل مغلق في هذه التجربة الخاصة. تواصل مع المدير"), 403
     requested_role = str(data.get("role") or "doctor").strip().lower()
     if register and requested_role not in SELF_REGISTER_ROLES:
         return jsonify(error="Role must be doctor or researcher / يجب اختيار دور طبيب أو باحث"), 400
@@ -2888,12 +2953,20 @@ def authenticate():
     # Rate-limit attempts by a one-way hash of email + remote address.
     remote = request.remote_addr or "unknown"
     bucket = hashlib.sha256(f"{email}|{remote}".encode("utf-8")).hexdigest()
+    reg_bucket = hashlib.sha256(f"register|{remote}".encode("utf-8")).hexdigest()
     now = int(time.time())
     with db() as conn:
+        if register and not is_registration_enabled(conn):
+            return jsonify(error="Registration is currently closed. Contact the administrator / التسجيل مغلق حالياً. تواصل مع المدير"), 403
         conn.execute("DELETE FROM auth_attempts WHERE until<=%s", (now,))
         row = conn.execute("SELECT n,until FROM auth_attempts WHERE bucket=%s", (bucket,)).fetchone()
         if row and row["n"] >= 8:
             return jsonify(error="Too many attempts. Try again in 15 minutes / محاولات كثيرة. حاول بعد 15 دقيقة"), 429
+        if register:
+            reg_row = conn.execute("SELECT n,until FROM auth_attempts WHERE bucket=%s", (reg_bucket,)).fetchone()
+            max_signups = max(1, int(os.getenv("MAX_SIGNUPS_PER_IP_HOUR", "5")))
+            if reg_row and reg_row["n"] >= max_signups:
+                return jsonify(error="Too many new accounts from this connection. Try again in an hour / تم تجاوز حد إنشاء الحسابات. حاول بعد ساعة"), 429
         conn.execute(
             "INSERT INTO auth_attempts(bucket,n,until) VALUES(%s,1,%s) "
             "ON CONFLICT(bucket) DO UPDATE SET n=auth_attempts.n+1, until=excluded.until",
@@ -2909,6 +2982,11 @@ def authenticate():
                 )
             except psycopg.errors.UniqueViolation:
                 return jsonify(error="An account with this email already exists. Sign in or contact the administrator / يوجد حساب بهذا البريد. سجّل الدخول أو تواصل مع المدير"), 409
+            conn.execute(
+                "INSERT INTO auth_attempts(bucket,n,until) VALUES(%s,1,%s) "
+                "ON CONFLICT(bucket) DO UPDATE SET n=auth_attempts.n+1, until=excluded.until",
+                (reg_bucket, now + 3600),
+            )
         user_row = conn.execute("SELECT * FROM users WHERE email=%s", (email,)).fetchone()
         if not user_row or not check_password_hash(user_row["password"], password):
             return jsonify(error="Incorrect email or password / البريد أو كلمة المرور غير صحيحة"), 401
