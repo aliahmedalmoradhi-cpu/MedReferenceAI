@@ -341,6 +341,10 @@ class InMemoryDB:
             self._seq["chats"] += 1
             self.chats.append({"id": self._seq["chats"], "owner_id": uid, "question": question, "answer": answer})
             return FakeResult([{"id": self._seq["chats"]}])
+        if "from chats where id=%s and owner_id=%s" in q_low:
+            cid, uid = params
+            rows = [dict(c) for c in self.chats if c["id"] == cid and c["owner_id"] == uid]
+            return FakeResult(rows)
         if "from chats where owner_id=%s" in q_low:
             (uid,) = params
             rows = [dict(c) for c in reversed(self.chats) if c["owner_id"] == uid]
@@ -987,6 +991,10 @@ def test_home_page_renders_with_upgrade_elements(env):
     assert 'id="clinicalFiles"' in html
     assert 'id="clinicalStyle"' in html
     assert 'id="clinicalLang"' in html
+    assert 'id="slideRefPicker"' in html
+    assert 'id="slideBooksList"' in html
+    assert 'id="slideSelectAll"' in html
+    assert 'id="slideClearAll"' in html
     assert 'data-ar="البريد الإلكتروني"' in html
     assert 'data-ar-placeholder="10 إلى 128 حرفاً"' in html
     assert 'id="register" type="button" class="hidden"' in html
@@ -994,8 +1002,8 @@ def test_home_page_renders_with_upgrade_elements(env):
     refs_section = html.split('<div id="refs" class="hidden">', 1)[1].split('<div id="adminPage" class="hidden">', 1)[0]
     assert 'id="adminUsersBox"' not in refs_section
     assert 'id="createUserForm"' not in refs_section
-    # Confirm reference picker is excluded from clinical and admin pages
-    assert 'const needsPicker = ["ask", "summary", "slides", "refs"].includes(mode);' in html
+    # Confirm reference dropdown picker is excluded from clinical, admin, and slides (slides uses multi-ref checkboxes)
+    assert 'const needsPicker = ["ask", "summary", "refs"].includes(mode);' in html
 
 
 def test_favicon_and_hf_spaces_iframe_headers(env, monkeypatch):
@@ -1366,5 +1374,158 @@ def test_dedicated_clinical_case_labs_only_and_free_gating(env, monkeypatch):
     assert len(res["abnormal_table"]) == 2
     # Auto-built fallback ready_report_text when AI leaves it empty
     assert "TSH: 14.5 mIU/L" in res["ready_report_text"]
+
+
+def test_presentation_multi_selected_references_and_editable_pptx_export(env, monkeypatch):
+    from pptx import Presentation
+
+    # Admin uploads a public textbook
+    admin_c = env["login"]("admin@medref.test", "AdminPassword123!")
+    pub_text = (
+        "Acute Decompensated Heart Failure Pathophysiology and Diagnosis: "
+        "Patients present with progressive dyspnea, orthopnea, elevated jugular venous pressure, "
+        "pulmonary crackles, and elevated BNP or NT-proBNP levels."
+    ).encode("utf-8")
+    r_pub = admin_c.post(
+        "/api/books",
+        data={
+            "title": "Davidson Heart Failure Chapter",
+            "scope": "public",
+            "file": (BytesIO(pub_text), "davidson_hf.txt"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_pub.status_code == 200, r_pub.get_json()
+    pub_id = r_pub.get_json()["book_id"]
+
+    # Doctor A uploads a private guideline
+    doc_a = env["login"]("doctor.a@medref.test", "DoctorAPass123!")
+    priv_a_text = (
+        "ESC Acute Heart Failure Pharmacologic Management: "
+        "Intravenous loop diuretics such as furosemide are first-line therapy for rapid decongestion, "
+        "and intravenous vasodilators are considered when systolic blood pressure exceeds 110 mmHg."
+    ).encode("utf-8")
+    r_priv_a = doc_a.post(
+        "/api/books",
+        data={
+            "title": "ESC HF Private Guideline",
+            "file": (BytesIO(priv_a_text), "esc_hf.txt"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_priv_a.status_code == 200, r_priv_a.get_json()
+    priv_a_id = r_priv_a.get_json()["book_id"]
+
+    # Doctor B uploads a private file that Doctor A must NEVER be allowed to select
+    doc_b = env["login"]("doctor.b@medref.test", "DoctorBPass123!")
+    r_priv_b = doc_b.post(
+        "/api/books",
+        data={
+            "title": "Doctor B Secret Notes",
+            "file": (BytesIO(b"Confidential heart failure notes belonging exclusively to doctor B."), "docb_secret.txt"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_priv_b.status_code == 200
+    priv_b_id = r_priv_b.get_json()["book_id"]
+
+    # Security check: Doctor A cannot pass Doctor B's private book ID in `books`
+    r_forbidden = doc_a.post(
+        "/api/ask",
+        json={"question": "Acute Heart Failure", "books": [pub_id, priv_b_id], "lang": "ar", "mode": "slides", "count": 10},
+    )
+    assert r_forbidden.status_code == 404
+
+    # Mock Gemini generate() to inspect retrieved passages from BOTH selected books and return structured slides
+    captured_sources = []
+
+    def fake_slides_generate(prompt, payload, board=False):
+        assert board is True
+        passages = json.loads(payload)["passages"]
+        captured_sources.extend(passages)
+        p_pub = next(p for p in passages if "davidson_hf.txt" in (p.get("file") or ""))
+        p_priv = next(p for p in passages if "esc_hf.txt" in (p.get("file") or ""))
+        return json.dumps(
+            {
+                "deck_title": "التعامل مع قصور القلب الحاد",
+                "subtitle": "عرض تعليمي مبني على المراجع الطبية المحددة",
+                "slides": [
+                    {
+                        "title": "الأعراض والعلامات والتشخيص",
+                        "bullets": [
+                            "ضيق التنفس التدريجي وضيق التنفس الاضطجاعي (Orthopnea)",
+                            "ارتفاع ضغط الوريد الوداجي (JVP) وخراخر رئوية",
+                            "ارتفاع مؤشرات BNP أو NT-proBNP للتأكيد التشخيصي",
+                        ],
+                        "speaker_notes": "ابدأ بتقييم الاحتقان السريري والارتواء قبل اختيار العلاج.",
+                        "source": p_pub["id"],
+                        "quote": "progressive dyspnea, orthopnea, elevated jugular venous pressure",
+                    },
+                    {
+                        "title": "العلاج الدوائي الأولي في الطوارئ",
+                        "bullets": [
+                            "مدرّات العروة الوريدية (Furosemide) خط أول لإزالة الاحتقان",
+                            "موسّعات الأوعية الوريدية عند تجاوز الضغط الانقباضي 110 ملم زئبق",
+                        ],
+                        "speaker_notes": "راقب إدرار البول وضغط الدم ووظائف الكلى باستمرار.",
+                        "source": p_priv["id"],
+                        "quote": "Intravenous loop diuretics such as furosemide are first-line therapy",
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(medref, "generate", fake_slides_generate)
+
+    r_slides = doc_a.post(
+        "/api/ask",
+        json={
+            "question": "Acute Heart Failure diagnosis and treatment",
+            "books": [pub_id, priv_a_id],
+            "lang": "ar",
+            "mode": "slides",
+            "count": 10,
+        },
+    )
+    assert r_slides.status_code == 200, r_slides.get_json()
+    res = r_slides.get_json()
+    assert res["mode"] == "slides"
+    assert res["grounded"] is True
+    assert res["deck_title"] == "التعامل مع قصور القلب الحاد"
+    assert len(res["slides"]) == 2
+    assert set(res["references_used"]) == {"Davidson Heart Failure Chapter", "ESC HF Private Guideline"}
+    assert res["id"] >= 1
+
+    # Export editable PowerPoint (.pptx) and inspect its slides with python-pptx
+    r_pptx = doc_a.get(f"/api/history/{res['id']}/pptx")
+    assert r_pptx.status_code == 200
+    assert "presentationml.presentation" in r_pptx.content_type
+    assert ".pptx" in (r_pptx.headers.get("Content-Disposition") or "")
+
+    prs = Presentation(BytesIO(r_pptx.data))
+    # 1 Cover + 2 Content slides + 1 References slide = 4 editable slides
+    assert len(prs.slides) == 4
+
+    cover_text = "\n".join(sh.text for sh in prs.slides[0].shapes if sh.has_text_frame)
+    assert "التعامل مع قصور القلب الحاد" in cover_text
+    assert "Davidson Heart Failure Chapter" in cover_text
+    assert "ESC HF Private Guideline" in cover_text
+
+    slide2_text = "\n".join(sh.text for sh in prs.slides[1].shapes if sh.has_text_frame)
+    assert "الأعراض والعلامات والتشخيص" in slide2_text
+    assert "ضيق التنفس التدريجي" in slide2_text
+    # Verify RTL XML attribute is set on Arabic editable paragraphs
+    assert 'rtl="1"' in prs.slides[1]._element.xml
+    # Verify Presenter Speaker Notes exist and are editable
+    notes2 = prs.slides[1].notes_slide.notes_text_frame.text
+    assert "ابدأ بتقييم الاحتقان السريري" in notes2
+    assert "progressive dyspnea" in notes2
+
+    refs_text = "\n".join(sh.text for sh in prs.slides[3].shapes if sh.has_text_frame)
+    assert "المراجع والمصادر الموثّقة" in refs_text
+    assert "davidson_hf.txt" in refs_text
+    assert "esc_hf.txt" in refs_text
+
 
 
