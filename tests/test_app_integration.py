@@ -970,10 +970,246 @@ def test_home_page_renders_with_upgrade_elements(env):
     assert 'id="planBanner"' in html
     assert 'id="userSearch"' in html
     assert 'id="quickUpload"' in html
+    assert 'id="quickClinical"' in html
     assert 'id="quickAdminUsers"' in html
+    assert 'id="afterUploadClinical"' in html
     assert 'id="allowRegToggle"' in html
     assert 'id="privateDocs"' in html
     assert 'id="publicDocs"' in html
     assert 'id="enableOcr"' in html
     assert 'id="createUserForm"' in html
     assert 'accept=".pdf,.png,.jpg,.jpeg' in html
+    assert 'type="file" multiple' in html
+    assert 'value="clinical"' in html
+    assert 'data-ar="البريد الإلكتروني"' in html
+    assert 'data-ar-placeholder="10 إلى 128 حرفاً"' in html
+    assert 'id="register" type="button" class="hidden"' in html
+
+
+def test_favicon_and_hf_spaces_iframe_headers(env, monkeypatch):
+    client = medref.app.test_client()
+
+    # Default non-HF environment keeps X-Frame-Options: DENY
+    monkeypatch.delenv("SPACE_ID", raising=False)
+    monkeypatch.delenv("ALLOW_HF_IFRAME", raising=False)
+    monkeypatch.setattr(medref, "ALLOW_HF_IFRAME", False)
+    r_default = client.get("/")
+    assert r_default.headers.get("X-Frame-Options") == "DENY"
+    assert "frame-ancestors" not in (r_default.headers.get("Content-Security-Policy") or "")
+
+    # Hugging Face Spaces environment replaces X-Frame-Options with frame-ancestors CSP
+    monkeypatch.setenv("SPACE_ID", "Bashar2584/MedReferenceAI")
+    r_hf = client.get("/")
+    assert r_hf.headers.get("X-Frame-Options") is None
+    csp = r_hf.headers.get("Content-Security-Policy", "")
+    assert "frame-ancestors" in csp
+    assert "https://huggingface.co" in csp
+
+    # /favicon.ico serves SVG icon cleanly without 404
+    fav = client.get("/favicon.ico")
+    assert fav.status_code == 200
+    assert "image/svg+xml" in fav.content_type
+    assert "public" in (fav.headers.get("Cache-Control") or "")
+
+
+def test_proxyfix_uses_real_client_ip_for_signup_rate_limit(env, monkeypatch):
+    monkeypatch.setenv("MAX_SIGNUPS_PER_IP_HOUR", "2")
+    client = medref.app.test_client()
+
+    # 3 different doctors behind a reverse proxy (different X-Forwarded-For IPs) must ALL succeed
+    for i, ip in enumerate(["198.51.100.11", "198.51.100.22", "198.51.100.33"], start=1):
+        c = medref.app.test_client()
+        r = c.post(
+            "/api/auth",
+            json={"email": f"proxy.doc{i}@medref.test", "password": "ProxyPass1234!", "role": "doctor", "register": True},
+            headers={"X-Forwarded-For": ip},
+        )
+        assert r.status_code == 200, r.get_json()
+
+    # Same forwarded IP exceeding MAX_SIGNUPS_PER_IP_HOUR=2 is still blocked with 429
+    r_second = client.post(
+        "/api/auth",
+        json={"email": "sameip.2@medref.test", "password": "ProxyPass1234!", "role": "doctor", "register": True},
+        headers={"X-Forwarded-For": "198.51.100.11"},
+    )
+    assert r_second.status_code == 200
+    r_third = client.post(
+        "/api/auth",
+        json={"email": "sameip.3@medref.test", "password": "ProxyPass1234!", "role": "doctor", "register": True},
+        headers={"X-Forwarded-For": "198.51.100.11"},
+    )
+    assert r_third.status_code == 429
+
+
+def _distinct_png(color: tuple[int, int, int]) -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (48, 48), color=color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_clinical_case_summary_multi_lab_images_cross_language_and_short_quotes(env, monkeypatch):
+    # Verify concise lab values pass original_quote() verification
+    assert medref.original_quote("CBC Report\nHb: 8.9 g/dL (Low)\nWBC: 14.2", "Hb: 8.9 g/dL") == "Hb: 8.9 g/dL"
+    assert medref.original_quote("Electrolytes\nK+: 5.8 mmol/L", "K+: 5.8", min_len=6) == "K+: 5.8"
+
+    ocr_outputs = iter([
+        "Complete Blood Count (CBC)\nHb: 8.9 g/dL (Ref 13.0-17.0) L\nWBC: 14.2 x10^9/L (Ref 4.0-11.0) H\nPlatelets: 240 x10^9/L",
+        "Renal Function Panel\nCreatinine: 2.1 mg/dL (Ref 0.7-1.3) H\nK+: 5.8 mmol/L (Ref 3.5-5.0) H\nNa: 138 mmol/L",
+    ])
+    monkeypatch.setattr(
+        medref,
+        "gemini_request",
+        lambda model, method, payload: {
+            "candidates": [{"content": {"parts": [{"text": json.dumps({"text": next(ocr_outputs)})}]}}]
+        },
+    )
+    monkeypatch.setattr(medref, "semantic_on", lambda tag: False)
+
+    doc_c = env["login"]("doctor.a@medref.test", "DoctorAPass123!")
+
+    # Doctor uploads 2 lab report images into isolated private library
+    up_cbc = doc_c.post(
+        "/api/books",
+        data={"file": (BytesIO(_distinct_png((245, 240, 240))), "cbc_lab.png"), "title": "CBC Lab"},
+        content_type="multipart/form-data",
+    )
+    assert up_cbc.status_code == 200, up_cbc.get_json()
+
+    up_kft = doc_c.post(
+        "/api/books",
+        data={"file": (BytesIO(_distinct_png((240, 245, 250))), "kft_lab.png"), "title": "Renal Panel"},
+        content_type="multipart/form-data",
+    )
+    assert up_kft.status_code == 200, up_kft.get_json()
+
+    captured_passages = []
+
+    def fake_generate(prompt, payload, board=False):
+        parsed = json.loads(payload)
+        captured_passages.extend(parsed["passages"])
+        assert "abnormal" in prompt and "synthesis" in prompt
+        # Locate source ids by filename so assertion is independent of order
+        by_file = {p["file"]: p["id"] for p in parsed["passages"]}
+        return json.dumps({
+            "claims": [
+                {
+                    "section": "overview",
+                    "text": "تم رفع تقريري صورة دم كاملة (CBC) ووظائف كلى وشوارد.",
+                    "source": by_file["cbc_lab.png"],
+                    "quote": "Complete Blood Count (CBC)",
+                },
+                {
+                    "section": "abnormal",
+                    "text": "انخفاض الهيموغلوبين إلى 8.9 g/dL وارتفاع الكريات البيض إلى 14.2.",
+                    "source": by_file["cbc_lab.png"],
+                    "quote": "Hb: 8.9 g/dL",
+                },
+                {
+                    "section": "abnormal",
+                    "text": "ارتفاع الكرياتينين إلى 2.1 mg/dL وفرط بوتاسيوم الدم 5.8 mmol/L.",
+                    "source": by_file["kft_lab.png"],
+                    "quote": "K+: 5.8",
+                },
+                {
+                    "section": "normal",
+                    "text": "الصوديوم ضمن المجال الطبيعي (138 mmol/L).",
+                    "source": by_file["kft_lab.png"],
+                    "quote": "Na: 138 mmol/L",
+                },
+                {
+                    "section": "synthesis",
+                    "text": "اجتماع ارتفاع الكرياتينين مع فرط البوتاسيوم وفقر الدم يستدعي تقييم قصور كلوي حاد أو مزمن.",
+                    "source": by_file["kft_lab.png"],
+                    "quote": "Creatinine: 2.1 mg/dL",
+                },
+                {
+                    "section": "followup",
+                    "text": "مراجعة تخطيط القلب (ECG) فوراً بسبب فرط البوتاسيوم ومقارنة الكرياتينين بالقيم السابقة.",
+                    "source": by_file["kft_lab.png"],
+                    "quote": "K+: 5.8 mmol/L",
+                },
+            ]
+        })
+
+    monkeypatch.setattr(medref, "generate", fake_generate)
+
+    # Arabic clinical summary request across ALL private uploaded lab images
+    res = doc_c.post(
+        "/api/ask",
+        json={
+            "question": "لخّص نتائج الفحوصات والحالة سريرياً بشكل منظّم",
+            "book": "private",
+            "lang": "ar",
+            "mode": "summary",
+            "depth": "clinical",
+        },
+    )
+    assert res.status_code == 200, res.get_json()
+    body = res.get_json()
+
+    # Both English OCR lab images were retrieved despite Arabic question!
+    assert {p["file"] for p in captured_passages} == {"cbc_lab.png", "kft_lab.png"}
+    assert body["grounded"] is True
+    assert body["board"]["kind"] == "clinical"
+    assert set(body["files"]) == {"cbc_lab.png", "kft_lab.png"}
+    group_keys = [g["key"] for g in body["board"]["groups"]]
+    assert "abnormal" in group_keys
+    assert "synthesis" in group_keys
+    assert "followup" in group_keys
+    quotes = [s["quote"] for s in body["sources"]]
+    assert "Hb: 8.9 g/dL" in quotes
+    assert "K+: 5.8" in quotes
+
+
+def test_cross_language_ask_across_multiple_private_short_images(env, monkeypatch):
+    ocr_outputs = iter([
+        "Lab Image 1: Hb: 8.9 g/dL, MCV: 72 fL",
+        "Lab Image 2: Ferritin: 6 ng/mL (Low)",
+    ])
+    monkeypatch.setattr(
+        medref,
+        "gemini_request",
+        lambda model, method, payload: {
+            "candidates": [{"content": {"parts": [{"text": json.dumps({"text": next(ocr_outputs)})}]}}]
+        },
+    )
+    monkeypatch.setattr(medref, "semantic_on", lambda tag: False)
+
+    doc_c = env["login"]("doctor.a@medref.test", "DoctorAPass123!")
+    assert doc_c.post(
+        "/api/books",
+        data={"file": (BytesIO(_distinct_png((230, 240, 235))), "iron1.png")},
+        content_type="multipart/form-data",
+    ).status_code == 200
+    assert doc_c.post(
+        "/api/books",
+        data={"file": (BytesIO(_distinct_png((235, 230, 245))), "iron2.png")},
+        content_type="multipart/form-data",
+    ).status_code == 200
+
+    seen_files = set()
+
+    def fake_generate(prompt, payload, board=False):
+        parsed = json.loads(payload)
+        for p in parsed["passages"]:
+            seen_files.add(p["file"])
+        by_file = {p["file"]: p["id"] for p in parsed["passages"]}
+        return json.dumps({
+            "claims": [
+                {"text": "مستوى الفيريتين منخفض عند 6 ng/mL.", "source": by_file["iron2.png"], "quote": "Ferritin: 6 ng/mL"}
+            ]
+        })
+
+    monkeypatch.setattr(medref, "generate", fake_generate)
+
+    # Regular Arabic ask across multiple English OCR lab images should NOT return 0 hits!
+    res = doc_c.post(
+        "/api/ask",
+        json={"question": "هل يوجد نقص حديد في الفحوصات؟", "book": "private", "lang": "ar", "mode": "ask"},
+    )
+    assert res.status_code == 200, res.get_json()
+    data = res.get_json()
+    assert seen_files == {"iron1.png", "iron2.png"}
+    assert data["grounded"] is True
+    assert data["sources"][0]["quote"] == "Ferritin: 6 ng/mL"
+
