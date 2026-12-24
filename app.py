@@ -34,6 +34,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from clinical_tools import check_renal_hepatic_dosing
 from document_processor import (
     DocumentProcessingError,
     SUPPORTED_EXTENSIONS,
@@ -41,6 +42,8 @@ from document_processor import (
     process_uploaded_file,
     sanitize_filename,
 )
+from features_blueprint import register_v1_features
+from pptx_builder import build_topic_presentation_pptx
 from storage_backend import StorageBackend, StorageError
 
 """Bounded, book-scoped retrieval. No provider or browser dependencies."""
@@ -482,7 +485,52 @@ def initialize_database():
             CREATE UNIQUE INDEX IF NOT EXISTS bank_uid ON bank_items(bank,uid);""")
         conn.execute("""CREATE TABLE IF NOT EXISTS bank_scans(bank text, page int, img bytea NOT NULL, PRIMARY KEY(bank,page));
           ALTER TABLE bank_items ADD COLUMN IF NOT EXISTS figure int, ADD COLUMN IF NOT EXISTS scan_count int,
-          ADD COLUMN IF NOT EXISTS review boolean""")
+          ADD COLUMN IF NOT EXISTS review boolean,
+          ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT 'bank',
+          ADD COLUMN IF NOT EXISTS exam_year int,
+          ADD COLUMN IF NOT EXISTS system_name text NOT NULL DEFAULT '';
+          CREATE INDEX IF NOT EXISTS bank_items_cat_year_sys ON bank_items(category, exam_year, system_name);
+          CREATE TABLE IF NOT EXISTS question_feedback(
+            id bigserial PRIMARY KEY,
+            question_id bigint REFERENCES bank_items(id) ON DELETE CASCADE,
+            user_id bigint REFERENCES users(id) ON DELETE CASCADE,
+            user_email text NOT NULL DEFAULT '',
+            category text NOT NULL DEFAULT 'correction',
+            message text NOT NULL,
+            suggested_correct int,
+            status text NOT NULL DEFAULT 'pending',
+            admin_reply text NOT NULL DEFAULT '',
+            created_at bigint NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS mcq_reviews(
+            id bigserial PRIMARY KEY,
+            owner_id bigint REFERENCES users(id) ON DELETE CASCADE,
+            question_hash text NOT NULL,
+            question_json text NOT NULL,
+            ease_factor double precision NOT NULL DEFAULT 2.5,
+            interval_days int NOT NULL DEFAULT 1,
+            repetitions int NOT NULL DEFAULT 0,
+            next_review_at bigint NOT NULL DEFAULT 0,
+            last_wrong int NOT NULL DEFAULT 0,
+            created_at bigint NOT NULL DEFAULT 0,
+            UNIQUE(owner_id, question_hash));
+          CREATE TABLE IF NOT EXISTS upgrade_requests(
+            id bigserial PRIMARY KEY,
+            user_id bigint REFERENCES users(id) ON DELETE CASCADE,
+            user_email text NOT NULL DEFAULT '',
+            note text NOT NULL DEFAULT '',
+            status text NOT NULL DEFAULT 'pending',
+            created_at bigint NOT NULL DEFAULT 0,
+            resolved_at bigint NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS support_messages(
+            id bigserial PRIMARY KEY,
+            user_id bigint REFERENCES users(id) ON DELETE CASCADE,
+            user_email text NOT NULL DEFAULT '',
+            sender_role text NOT NULL DEFAULT 'user',
+            body text NOT NULL,
+            is_read int NOT NULL DEFAULT 0,
+            created_at bigint NOT NULL DEFAULT 0);
+          CREATE INDEX IF NOT EXISTS support_msg_user_idx ON support_messages(user_id, id DESC);
+        """)
         admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
         admin_password = os.getenv("ADMIN_PASSWORD", "")
         reset_token = os.getenv("ADMIN_RESET_TOKEN", "")
@@ -1883,6 +1931,61 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 .slide-card li{margin-bottom:4px}
 .slide-src{font-size:12px;color:var(--muted);margin-bottom:6px}
 .slide-notes{margin-top:6px;font-size:13px;line-height:1.6;color:var(--ink)}
+.sub-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 14px}
+.sub-tabs button{flex:1;min-width:110px;padding:9px 10px;font-size:13.5px;min-height:40px}
+.exam-chips{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0 14px}
+.exam-chip{padding:7px 12px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;min-height:34px}
+.exam-chip.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.dosing-box{margin:12px 0;padding:12px 14px;border-radius:12px;background:#fef2f2;border:1.5px solid #ef4444;color:#7f1d1d}
+.dark .dosing-box{background:#3b1212;color:#fecaca;border-color:#dc2626}
+.dosing-box strong{display:block;margin-bottom:6px;font-size:14.5px}
+.dosing-box li{margin-bottom:4px;line-height:1.55}
+.voice-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.voice-btn{padding:6px 12px;min-height:34px;font-size:12.5px;border-radius:999px;background:#e6f6f4;color:#0a6359;border:1px solid var(--accent)}
+.voice-btn.recording{background:#dc2626;color:#fff;border-color:#dc2626;animation:pulseRec 1.2s infinite}
+@keyframes pulseRec{0%,100%{opacity:1}50%{opacity:.65}}
+.poster-box{margin-top:14px;border-radius:18px;overflow:hidden;border:2px solid #0a8b84;background:#f4fafb;box-shadow:0 12px 32px #0b354d22}
+.dark .poster-box{background:#0f2631}
+.poster-hero{padding:18px 20px;background:linear-gradient(125deg,#0b354d,#0a8b84);color:#fff;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.poster-hero h2{margin:0;font-size:19px;color:#fff}
+.poster-hero small{display:block;color:#cef6f1;margin-top:4px;font-size:12.5px}
+.poster-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;padding:16px}
+.poster-sec{background:var(--panel);border-radius:14px;padding:13px 14px;border-top:4px solid #0a8b84;box-shadow:var(--shadow)}
+.poster-sec-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.poster-icon{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;color:#fff}
+.poster-sec h4{margin:0;font-size:14.5px;color:var(--ink)}
+.poster-sec ul{margin:0;padding-inline-start:18px;font-size:13.5px;line-height:1.6}
+.poster-sec li{margin-bottom:4px}
+.poster-foot{padding:10px 16px;background:#0b354d12;font-size:12px;color:var(--muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.calc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px;margin-bottom:14px}
+.calc-result{margin-top:14px;padding:14px 16px;border-radius:14px;background:#e6f6f4;border-inline-start:4px solid var(--accent)}
+.dark .calc-result{background:#12383a}
+.diff-card{margin-top:12px;padding:14px;border-radius:14px;border:1px solid var(--line);background:var(--panel)}
+.diff-positions{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
+.diff-pos{padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:13.5px;line-height:1.55}
+.mcq-card{padding:15px;border-radius:14px;border:1px solid var(--line);background:var(--panel);margin-top:12px}
+.osce-log{display:grid;gap:10px;margin:12px 0}
+.osce-msg{padding:12px 14px;border-radius:14px;font-size:14px;line-height:1.6}
+.osce-examiner{background:#e8f5f4;border-inline-start:4px solid var(--accent)}
+.dark .osce-examiner{background:#12383a}
+.osce-candidate{background:var(--bg);border:1px solid var(--line)}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0}
+.kpi-card{padding:12px;border-radius:12px;background:var(--bg);border:1px solid var(--line);text-align:center}
+.kpi-card strong{display:block;font-size:22px;color:var(--accent)}
+.kpi-card small{color:var(--muted);font-size:12px}
+#chatFab{position:fixed;bottom:18px;inset-inline-end:18px;z-index:80;border-radius:999px;padding:12px 16px;background:linear-gradient(125deg,#0b354d,#0a8b84);color:#fff;font-weight:800;box-shadow:0 8px 24px #0b354d55;display:flex;align-items:center;gap:8px}
+#chatDrawer{position:fixed;bottom:76px;inset-inline-end:18px;width:min(360px,calc(100vw - 28px));max-height:70vh;z-index:85;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:0 16px 40px #00000033;display:flex;flex-direction:column;overflow:hidden}
+#chatDrawer.hidden,#chatFab.hidden,#feedbackModal.hidden{display:none!important}
+.chat-head{padding:12px 14px;background:linear-gradient(125deg,#0b354d,#0a8b84);color:#fff;display:flex;align-items:center;justify-content:space-between}
+.chat-body{padding:12px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:8px;min-height:180px;max-height:44vh;background:var(--bg)}
+.chat-bubble{padding:9px 12px;border-radius:12px;max-width:86%;font-size:13.5px;line-height:1.5;white-space:pre-wrap}
+.chat-user{align-self:flex-start;background:var(--accent);color:#fff}
+.chat-admin{align-self:flex-end;background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+.chat-form{display:flex;gap:6px;padding:10px;border-top:1px solid var(--line);background:var(--panel)}
+.chat-form input{flex:1;min-height:38px;padding:7px 10px}
+.chat-form button{min-height:38px;padding:7px 13px}
+#feedbackModal{position:fixed;inset:0;z-index:95;background:#00000066;display:grid;place-items:center;padding:16px}
+.modal-card{width:min(480px,100%);background:var(--panel);border-radius:18px;padding:18px;box-shadow:0 20px 50px #00000044}
 </style></head>
 <body>
 <header><div class="brand"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
@@ -1965,12 +2068,35 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 <div id="picker"><label for="books" data-ar="المرجع أو المكتبة" data-en="Reference or library"></label>
 <select id="books"></select><button type="button" class="secondary hidden" id="goRefs" data-ar="رفع وإدارة المراجع" data-en="Upload & manage files"></button></div>
 <section id="banks" class="hidden">
+<div class="sub-tabs" id="examCategoryTabs">
+<button type="button" id="examCatArab" data-cat="arab_board" data-ar="نماذج البورد العربي" data-en="Arab Board Exams">نماذج البورد العربي</button>
+<button type="button" id="examCatYemeni" class="secondary" data-cat="yemeni_board" data-ar="نماذج البورد اليمني" data-en="Yemeni Board Exams">نماذج البورد اليمني</button>
+<button type="button" id="examCatBanks" class="secondary" data-cat="bank" data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</button>
+</div>
 <div class="bankTabs">
 <button id="studyTab" data-ar="تدرّب" data-en="Practice"></button>
 <button id="matchTab" data-ar="مطابقة الأسئلة" data-en="Match question"></button>
-<button id="importTab" class="hidden" data-ar="إضافة بنك" data-en="Import"></button>
+<button id="smartImportTab" class="hidden" data-ar="رفع أسئلة / نماذج" data-en="Smart Import"></button>
+<button id="importTab" class="hidden" data-ar="استيراد PDF قديم" data-en="Legacy PDF"></button>
 </div>
 <button id="readyTab" class="hidden" style="background:linear-gradient(100deg,#0e3e52,#00766b);color:white;width:100%;margin:8px 0 18px" data-ar="↑  استيراد بنك جاهز  ·  JSON" data-en="↑  Import prepared bank  ·  JSON"></button>
+<div id="smartExamImportPanel" class="hidden">
+<h2 data-ar="رفع وإضافة أسئلة جديدة للنماذج والبنوك" data-en="Smart Exam &amp; Question Importer">رفع وإضافة أسئلة جديدة للنماذج والبنوك</h2>
+<p class="muted" data-ar="ارفع ملف الأسئلة بأي صيغة (JSON / JSONL.GZ / PDF / صور). يمكنك إضافته لقسم محدد (مثل Cardiology فقط) أو رفع نموذج سنة كاملة (مثل البورد العربي 2026) ليتم توزيعه تلقائياً على جميع الأجهزة/السيستمات." data-en="Upload questions in JSON, JSONL.GZ, PDF, or images. Assign to one specific system or let the platform auto-classify a full year exam across all systems."></p>
+<form id="smartExamImportForm" class="stack">
+<div class="clinical-grid">
+<div class="field"><label for="impCategory" data-ar="التصنيف الرئيسي" data-en="Category"></label><select id="impCategory"><option value="arab_board" data-ar="نماذج البورد العربي" data-en="Arab Board">نماذج البورد العربي</option><option value="yemeni_board" data-ar="نماذج البورد اليمني" data-en="Yemeni Board">نماذج البورد اليمني</option><option value="bank" data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</option></select></div>
+<div class="field"><label for="impYear" data-ar="السنة (اختياري — مثال: 2026)" data-en="Exam Year (optional, e.g. 2026)"></label><input id="impYear" type="number" min="1995" max="2040" placeholder="2026"></div>
+</div>
+<div class="clinical-grid">
+<div class="field"><label for="impSystem" data-ar="الجهاز / القسم (السيستم)" data-en="Medical System / Section"></label><select id="impSystem"><option value="auto" data-ar="توزيع تلقائي على السيستمات (ذكي)" data-en="Auto-classify across all systems">توزيع تلقائي على السيستمات (ذكي)</option><option value="Cardiology">القلب (Cardiology)</option><option value="Nephrology">الكلى (Nephrology)</option><option value="Hematology">الدم (Hematology)</option><option value="Pulmonology">الصدرية (Pulmonology)</option><option value="Gastroenterology">الهضمي والكبد (GI)</option><option value="Endocrinology">الغدد والسكري (Endocrinology)</option><option value="Neurology">الأعصاب (Neurology)</option><option value="Rheumatology">الروماتيزم (Rheumatology)</option><option value="Infectious Disease">المعدية (Infectious Disease)</option><option value="Dermatology">الجلدية (Dermatology)</option><option value="Critical Care & Emergency">العناية والطوارئ (Critical Care)</option><option value="General Internal Medicine">الباطنة العامة (General Medicine)</option></select></div>
+<div class="field"><label for="impBankName" data-ar="اسم النموذج أو البنك (اختياري)" data-en="Bank / Exam Title (optional)"></label><input id="impBankName" maxlength="140" placeholder="البورد العربي 2026 / UWorld"></div>
+</div>
+<div class="field"><label for="impFiles" data-ar="ملفات الأسئلة (JSON, JSONL, JSONL.GZ, PDF, صور PNG/JPG — حتى 15 ملفاً)" data-en="Question files (JSON, JSONL, JSONL.GZ, PDF, PNG/JPG — up to 15 files)"></label><input id="impFiles" type="file" multiple accept=".json,.jsonl,.gz,.pdf,.png,.jpg,.jpeg,.webp,application/json,application/pdf,image/png,image/jpeg,image/webp" required></div>
+<button type="submit" id="impSubmitBtn" data-ar="استيراد وتصنيف الأسئلة" data-en="Import &amp; Classify Questions">استيراد وتصنيف الأسئلة</button>
+</form>
+<div id="smartImportStatus" aria-live="polite" style="margin-top:10px"></div>
+</div>
 <div id="readyPanel" class="hidden">
 <h2 data-ar="استيراد بنك جاهز · V2" data-en="Import prepared bank"></h2>
 <p data-ar="اختر ملف JSON الذي جهزناه هنا. تُحفظ الأسئلة وصفحاتها المرفقة وتظهر للمستخدمين المسجلين. لن يُستدعى Gemini." data-en="Select a prepared JSON file. Questions are shared with signed-in users. No Gemini call."></p>
@@ -1980,10 +2106,19 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 <button id="openBank" class="secondary hidden" data-ar="ابدأ التدريب" data-en="Practice now"></button>
 </div>
 <div id="practice">
+<div id="boardBrowseControls" class="hidden">
+<div class="sub-tabs">
+<button type="button" id="examByYear" data-ar="تصفح حسب السنوات" data-en="Browse by Year">تصفح حسب السنوات</button>
+<button type="button" id="examBySystem" class="secondary" data-ar="تصفح حسب الأجهزة (السيستم)" data-en="Browse by System">تصفح حسب الأجهزة (السيستم)</button>
+</div>
+<div id="examFilterChips" class="exam-chips"></div>
+</div>
+<div id="bankBrowseControls">
 <label for="bankList" data-ar="اختر بنك الأسئلة" data-en="Choose a bank"></label>
 <select id="bankList"></select>
 <select id="subjectPicker" class="hidden" aria-label="Specialty"></select>
 <select id="topicPicker" class="hidden" aria-label="Topic"></select>
+</div>
 <div id="quiz"></div>
 </div>
 <div id="matching" class="hidden">
@@ -2020,11 +2155,11 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 <p class="muted" id="refInfo"></p>
 <div id="uploadCard">
 <div class="section-title"><span data-ar="رفع مرجع أو كتاب إلى المكتبة البحثية" data-en="Upload medical book or reference to library"></span></div>
-<p class="small" id="privacyHint" data-ar="يدعم: PDF (نصي وممسوح ضوئياً بـ OCR)، الصور والتقارير (PNG, JPG, WEBP)، مستندات Word (.docx)، والملفات النصية (.txt, .md). تُحفظ ملفاتك الخاصة بعزل تام لا يراها غيرك." data-en="Supports: PDF (text & scanned via OCR), medical images/reports (PNG, JPG, WEBP), Word (.docx), and text files (.txt, .md). Your private files are isolated and visible only to you."></p>
+<p class="small" id="privacyHint" data-ar="يدعم: PDF (نصي وOCR)، الصور والتقارير (PNG, JPG, WEBP)، Word (.docx)، الملفات النصية (.txt, .md, .csv)، وملفات البيانات المرجعية (JSON, JSONL, JSON.GZ, JSONL.GZ). تُحفظ ملفاتك الخاصة بعزل تام لا يراها غيرك." data-en="Supports: PDF (text &amp; OCR), images (PNG, JPG, WEBP), Word (.docx), text (.txt, .md, .csv), and structured reference datasets (JSON, JSONL, JSON.GZ, JSONL.GZ)."></p>
 <form id="upload" class="stack">
 <div class="field"><label data-ar="اسم المرجع أو الكتاب (اختياري)" data-en="Document title (optional)" for="title"></label><input id="title" name="title" maxlength="200" placeholder="Davidson · 24th edition / Harrison"></div>
 <div id="uploadScopeBox" class="field hidden"><label for="uploadScope" data-ar="نطاق الحفظ" data-en="Library scope"></label><select id="uploadScope" name="scope"><option value="public" data-ar="المكتبة الطبية العامة (لجميع المستخدمين)" data-en="Public Medical Library (all users)">المكتبة الطبية العامة (لجميع المستخدمين)</option><option value="private" data-ar="مكتبتي الخاصة (لا يراها غيري)" data-en="My Private Library (only me)">مكتبتي الخاصة (لا يراها غيري)</option></select></div>
-<div class="field"><label id="fileLabel" for="file" data-ar="اختر ملفاً أو عدة ملفات (PDF, PNG, JPG, DOCX, TXT حتى 50 ميجابايت لكل ملف)" data-en="Choose one or more files (PDF, PNG, JPG, DOCX, TXT up to 50 MB each)"></label><input id="file" name="file" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,application/pdf,image/png,image/jpeg,image/webp" required></div>
+<div class="field"><label id="fileLabel" for="file" data-ar="اختر ملفاً أو عدة ملفات (PDF, PNG, JPG, DOCX, TXT, JSON, JSONL.GZ حتى 50 ميجابايت)" data-en="Choose one or more files (PDF, PNG, JPG, DOCX, TXT, JSON, JSONL.GZ up to 50 MB)"></label><input id="file" name="file" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,.json,.jsonl,.gz,application/pdf,application/json,application/gzip,image/png,image/jpeg,image/webp" required></div>
 <label id="ocrRow" class="check-row"><input id="enableOcr" type="checkbox" name="ocr" value="1" checked><span data-ar="تفعيل Gemini OCR لاستخراج النصوص من الصور وصفحات PDF الممسوحة ضوئياً" data-en="Enable Gemini OCR for images and scanned PDF pages"></span><span id="ocrProTag" class="pro-pill hidden">PRO</span></label>
 <button type="submit" data-ar="رفع ومعالجة وفهرسة الملفات" data-en="Upload, process & index files">رفع ومعالجة وفهرسة الملفات</button>
 </form>
@@ -2048,8 +2183,14 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 </div>
 <div id="adminPage" class="hidden">
 <div id="admin">
-<p class="muted" data-ar="إدارة حسابات الأطباء والباحثين وتفعيل باقة Pro وفتح أو إغلاق التسجيل الخارجي." data-en="Manage physician and researcher accounts, activate Pro plans, and toggle external registration."></p>
+<div class="sub-tabs" id="adminSubTabs">
+<button type="button" id="admTabUsers" data-ar="الحسابات وPro" data-en="Accounts &amp; Pro">الحسابات وPro</button>
+<button type="button" id="admTabAnalytics" class="secondary" data-ar="التحليلات وطلبات Pro" data-en="Analytics &amp; Upgrades">التحليلات وطلبات Pro</button>
+<button type="button" id="admTabFeedback" class="secondary" data-ar="تصحيحات الأسئلة" data-en="Question Edits">تصحيحات الأسئلة</button>
+<button type="button" id="admTabSupport" class="secondary" data-ar="الدردشة والدعم" data-en="Support Chat">الدردشة والدعم</button>
+</div>
 <div id="adminUsersBox">
+<p class="muted" data-ar="إدارة حسابات الأطباء والباحثين وتفعيل باقة Pro وفتح أو إغلاق التسجيل الخارجي." data-en="Manage physician and researcher accounts, activate Pro plans, and toggle external registration."></p>
 <div style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
 <label class="check-row"><input id="allowRegToggle" type="checkbox"><span data-ar="السماح للمستخدمين الخارجيين بإنشاء حسابات جديدة (طبيب / باحث)" data-en="Allow external users to create new accounts (Doctor / Researcher)"></span></label>
 </div>
@@ -2065,10 +2206,13 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 <button type="submit" data-ar="إضافة مستخدم" data-en="Create user">إضافة مستخدم</button>
 </form>
 </div>
+<div id="adminAnalyticsBox" class="hidden"></div>
+<div id="adminFeedbackBox" class="hidden"></div>
+<div id="adminSupportBox" class="hidden"></div>
 </div>
 </div>
 <div id="clinicalPage" class="hidden">
-<div class="warning" style="margin-bottom:14px" data-ar="لا تدخل اسم المريض أو رقم هويته أو ملفه. هذه الأداة تنظّم الهستوري والفحص وتفسّر الفحوصات لأطباء البورد والميتنج ويجب مراجعتها سريرياً." data-en="Do not enter patient name, ID, or MRN. This tool organizes history/exam and interprets investigations for Board meetings and requires clinician verification.">لا تدخل اسم المريض أو رقم هويته أو ملفه. هذه الأداة تنظّم الهستوري والفحص وتفسّر الفحوصات لأطباء البورد والميتنج ويجب مراجعتها سريرياً.</div>
+<div class="warning" style="margin-bottom:14px" data-ar="لا تدخل اسم المريض أو رقم هويته أو ملفه. هذه الأداة تنظّم الهستوري والفحص وتفسّر الفحوصات لأطباء البورد والميتنج وتنبه للجرعات الكلوية والكبدية." data-en="Do not enter patient name, ID, or MRN. Organizes history/exam, interprets labs, tracks serial trends, checks renal/hepatic dosing, and exports Morning Meeting .pptx.">لا تدخل اسم المريض أو رقم هويته أو ملفه. هذه الأداة تنظّم الهستوري والفحص وتفسّر الفحوصات لأطباء البورد والميتنج وتنبه للجرعات الكلوية والكبدية.</div>
 <form id="clinicalForm" class="stack">
 <div class="clinical-grid">
 <div class="field">
@@ -2087,20 +2231,80 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 </div>
 </div>
 <div class="field">
-<label for="clinicalNotes" data-ar="الهستوري والفحص السريري (اكتب المعلومات كما هي حتى لو غير منظّمة — اختياري عند رفع الفحوصات)" data-en="History &amp; Physical Examination (paste raw/unorganized notes — optional if uploading labs)"></label>
+<div class="voice-row">
+<label for="clinicalNotes" data-ar="الهستوري والفحص السريري (اكتب أو أملِ صوتياً حتى لو غير منظّم)" data-en="History &amp; Physical Examination (type or dictate voice notes)"></label>
+<button type="button" id="voiceDictateBtn" class="voice-btn" data-ar="🎙️ إملاء صوتي" data-en="🎙️ Voice Dictate">🎙️ إملاء صوتي</button>
+</div>
 <textarea id="clinicalNotes" class="clinical-notes" maxlength="12000" dir="auto" data-ar-placeholder="مثال: ذكر 58 سنة مدخن، ضيق نفس منذ 3 أيام يزداد عند الاستلقاء، تورم بالقدمين، سكري وضغط منذ 10 سنوات، يأخذ فوروسيميد وميتفورمين. الفحص: BP 150/90، HR 104، SpO2 91%، JVP مرتفع، crackles ثنائية الجانب..." data-en-placeholder="Example: 58M smoker, progressive SOB x3d, orthopnea, LL edema ++, DM/HTN 10y, on furosemide/metformin. Exam: BP 150/90, HR 104, SpO2 91%, raised JVP, bibasal crackles..." placeholder="مثال: ذكر 58 سنة مدخن، ضيق نفس منذ 3 أيام يزداد عند الاستلقاء، تورم بالقدمين، سكري وضغط منذ 10 سنوات، يأخذ فوروسيميد وميتفورمين. الفحص: BP 150/90، HR 104، SpO2 91%، JVP مرتفع، crackles ثنائية الجانب..."></textarea>
 </div>
 <div class="field">
-<label for="clinicalFiles" data-ar="رفع صور أو ملفات الفحوصات (CBC، كيمياء، وظائف كلى/كبد، ECG، أشعة، PDF أو صور — حتى 10 ملفات)" data-en="Upload investigation images or files (CBC, Chemistry, Renal/Liver, ECG, Imaging, PDF/PNG/JPG — up to 10 files)"></label>
-<input id="clinicalFiles" name="files" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,application/pdf,image/png,image/jpeg,image/webp">
+<label for="clinicalFiles" data-ar="رفع صور أو ملفات الفحوصات (CBC، كيمياء، كلى/كبد، ECG، أشعة — حتى 10 ملفات لمقارنة اليوم وأمس)" data-en="Upload investigation images/files (CBC, Chemistry, Renal/Liver, ECG, Imaging — up to 10 files for serial comparison)"></label>
+<input id="clinicalFiles" name="files" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,.json,.jsonl,.gz,application/pdf,image/png,image/jpeg,image/webp">
 <div id="clinicalFileChips" class="file-chips"></div>
 </div>
+<label class="check-row"><input id="clinicalTrends" type="checkbox" checked><span data-ar="تفعيل مقارنة الفحوصات التسلسلية (أمس مقابل اليوم) وتنبيهات الجرعات الكلوية والكبدية" data-en="Enable Serial Lab Trends Comparison (previous vs current) &amp; Renal/Hepatic Dosing Alerts">تفعيل مقارنة الفحوصات التسلسلية (أمس مقابل اليوم) وتنبيهات الجرعات الكلوية والكبدية</span></label>
 <div class="after-upload-bar">
 <button id="clinicalSubmit" type="submit" data-ar="تفسير الفحوصات وإنشاء التقرير المنظّم" data-en="Interpret labs &amp; generate structured report">تفسير الفحوصات وإنشاء التقرير المنظّم</button>
 <button id="clinicalReset" type="button" class="secondary" data-ar="حالة جديدة" data-en="New case">حالة جديدة</button>
 </div>
 </form>
 <div id="clinicalOutput" aria-live="polite"></div>
+</div>
+<div id="comparePage" class="hidden">
+<p class="muted" data-ar="اختر مرجعين أو أكثر للمقارنة وجهاً لوجه: أين يتفقان؟ وأين يختلفان في العتبات الرقمية وخطوط العلاج (موثّق بالاقتباسات)." data-en="Select 2+ references for a side-by-side comparison of consensus vs differences with verified citations."></p>
+<div id="compareRefList" class="ref-checklist" style="margin-bottom:10px"></div>
+<div class="clinical-grid">
+<div class="field"><label for="compareTopic" data-ar="موضوع المقارنة" data-en="Comparison topic"></label><input id="compareTopic" maxlength="500" placeholder="Hypertension target BP / Acute Heart Failure"></div>
+<div class="field"><label for="compareLang" data-ar="اللغة" data-en="Language"></label><select id="compareLang"><option value="ar">العربية</option><option value="en">English</option></select></div>
+</div>
+<button type="button" id="compareRunBtn" style="margin-top:10px" data-ar="مقارنة المراجع وجهاً لوجه" data-en="Compare References Side-by-Side">مقارنة المراجع وجهاً لوجه</button>
+<div id="compareOutput" aria-live="polite" style="margin-top:14px"></div>
+</div>
+<div id="mcqPage" class="hidden">
+<div class="sub-tabs">
+<button type="button" id="mcqTabGen" data-ar="توليد أسئلة بورد من مراجعك" data-en="Generate Board MCQs">توليد أسئلة بورد من مراجعك</button>
+<button type="button" id="mcqTabDue" class="secondary" data-ar="مراجعة الأخطاء (تكرار متباعد)" data-en="Spaced Repetition Due">مراجعة الأخطاء (تكرار متباعد)</button>
+</div>
+<div id="mcqGenPane" class="stack">
+<div id="mcqRefList" class="ref-checklist"></div>
+<div class="clinical-grid">
+<div class="field"><label for="mcqTopic" data-ar="الموضوع الطبي" data-en="Medical topic"></label><input id="mcqTopic" maxlength="500" placeholder="Diabetic Ketoacidosis / Nephrotic Syndrome"></div>
+<div class="field"><label for="mcqCount" data-ar="عدد الأسئلة (1–10)" data-en="Number of MCQs (1–10)"></label><input id="mcqCount" type="number" min="1" max="10" value="5"></div>
+</div>
+<div class="after-upload-bar">
+<button type="button" id="mcqRunBtn" data-ar="توليد أسئلة سيناريو سريري (MCQ)" data-en="Generate Clinical Vignette MCQs">توليد أسئلة سيناريو سريري (MCQ)</button>
+<button type="button" id="mcqAnkiBtn" class="secondary hidden" data-ar="⬇ تصدير بطاقات Anki (.csv)" data-en="⬇ Export Anki Deck (.csv)">⬇ تصدير بطاقات Anki (.csv)</button>
+</div>
+<div id="mcqOutput" aria-live="polite"></div>
+</div>
+<div id="mcqDuePane" class="hidden"></div>
+</div>
+<div id="oscePage" class="hidden">
+<p class="muted" data-ar="محاكي ممتحِن البورد الشفوي (OSCE / Long Case): يناقشك خطوة بخطوة (هستوري ← فحوصات ← تشخيص ← تدبير) ثم يمنحك درجة وتقييماً مفصلاً حسب المرجع." data-en="Interactive AI Board Oral/OSCE Examiner: 4-stage clinical station with final graded checklist grounded in your references."></p>
+<div id="osceSetup" class="stack">
+<div id="osceRefList" class="ref-checklist"></div>
+<div class="clinical-grid">
+<div class="field"><label for="osceTopic" data-ar="موضوع الحالة السريرية" data-en="Case topic"></label><input id="osceTopic" maxlength="300" placeholder="Acute Pancreatitis / Pulmonary Embolism"></div>
+<div class="field"><label for="osceLang" data-ar="لغة الامتحان" data-en="Exam language"></label><select id="osceLang"><option value="ar">العربية</option><option value="en">English</option></select></div>
+</div>
+<button type="button" id="osceStartBtn" data-ar="ابدأ محطة الامتحان الشفوي" data-en="Start Oral / OSCE Station">ابدأ محطة الامتحان الشفوي</button>
+</div>
+<div id="osceActive" class="hidden">
+<div id="osceLog" class="osce-log"></div>
+<textarea id="osceReply" rows="3" dir="auto" placeholder="اكتب إجابتك للممتحِن هنا... / Type your answer to the examiner..."></textarea>
+<div class="after-upload-bar">
+<button type="button" id="osceSendBtn" data-ar="إرسال الإجابة" data-en="Submit answer">إرسال الإجابة</button>
+<button type="button" id="osceFinishBtn" class="secondary" data-ar="إنهاء وإصدار التقييم والدرجة" data-en="Finish &amp; Grade Checklist">إنهاء وإصدار التقييم والدرجة</button>
+<button type="button" id="osceResetBtn" class="secondary" data-ar="حالة جديدة" data-en="New station">حالة جديدة</button>
+</div>
+</div>
+<div id="osceGradeOut" aria-live="polite" style="margin-top:12px"></div>
+</div>
+<div id="calculatorsPage" class="hidden">
+<p class="muted" data-ar="حاسبات طبية مبرمجة بمعادلات دقيقة 100% (بعيداً عن أخطاء الذكاء الاصطناعي) مع إمكانية إدراج النتيجة مباشرةً في تقرير الحالة." data-en="100% deterministic clinical calculators with one-click insert into your Clinical Case report."></p>
+<div id="calcButtons" class="calc-grid"></div>
+<form id="calcForm" class="stack"></form>
+<div id="calcOutput" aria-live="polite"></div>
 </div>
 <div id="library" class="hidden"><input id="filter" type="search" aria-label="Search history" placeholder="بحث في آخر 100 طلب · Search"><div id="history" class="history"></div></div>
 <div id="verify" class="hidden"><p class="muted" data-ar="اختر إجابة لمقارنة اقتباساتها بصفحات ملف PDF الأصلي. تطابق النص لا يضمن صحة الاستنتاج الطبي." data-en="Compare each quote with the original PDF. Matching text does not establish clinical accuracy."></p><select id="records" aria-label="Saved answers"></select><div id="evidence"></div></div>
@@ -2146,6 +2350,30 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 <p id="status" class="status" role="status" aria-live="polite"></p>
 <p class="footer-note" data-ar="MedReference AI — نسخة تجريبية خاصة. يجب التحقق من كل إجابة ومصدر طبياً قبل الاستعمال." data-en="MedReference AI — private beta. Every answer and source must be clinically verified before use.">MedReference AI — نسخة تجريبية خاصة. يجب التحقق من كل إجابة ومصدر طبياً قبل الاستعمال.</p>
 </main>
+<button type="button" id="chatFab" class="hidden" aria-label="Support chat">💬 <span data-ar="تواصل معنا" data-en="Support Chat">تواصل معنا</span></button>
+<div id="chatDrawer" class="hidden" role="dialog" aria-label="Support chat">
+<div class="chat-head">
+<strong data-ar="الدردشة المباشرة مع الإدارة" data-en="Direct Chat with Admin">الدردشة المباشرة مع الإدارة</strong>
+<button type="button" id="chatCloseBtn" class="secondary" style="padding:3px 9px;min-height:28px">✕</button>
+</div>
+<div id="chatBody" class="chat-body"></div>
+<form id="chatForm" class="chat-form">
+<input id="chatInput" maxlength="2000" placeholder="اكتب رسالتك أو استفسارك... / Write a message..." required>
+<button type="submit" data-ar="إرسال" data-en="Send">إرسال</button>
+</form>
+</div>
+<div id="feedbackModal" class="hidden" role="dialog" aria-label="Question correction">
+<div class="modal-card stack">
+<div class="row"><strong data-ar="إرسال تعديل أو تصحيح للسؤال" data-en="Suggest Question Edit / Correction">إرسال تعديل أو تصحيح للسؤال</strong><span class="spacer"></span><button type="button" id="fbCloseBtn" class="secondary" style="padding:4px 10px;min-height:30px">✕</button></div>
+<small id="fbQuestionPreview" class="muted"></small>
+<form id="fbForm" class="stack">
+<div class="field"><label for="fbType" data-ar="نوع الملاحظة" data-en="Issue type"></label><select id="fbType"><option value="wrong_key" data-ar="خطأ في مفتاح الإجابة" data-en="Wrong answer key">خطأ في مفتاح الإجابة</option><option value="typo" data-ar="خطأ إملائي / صياغة" data-en="Typo / wording">خطأ إملائي / صياغة</option><option value="explanation" data-ar="تحسين الشرح أو المرجع" data-en="Better explanation / reference">تحسين الشرح أو المرجع</option><option value="wrong_system" data-ar="تغيير الجهاز / القسم" data-en="Wrong system / section">تغيير الجهاز / القسم</option></select></div>
+<div class="field"><label for="fbCorrect" data-ar="الإجابة الصحيحة المقترحة (اختياري)" data-en="Suggested correct answer (optional)"></label><select id="fbCorrect"><option value="" data-ar="بدون تغيير" data-en="No change">بدون تغيير</option><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option><option value="4">E</option></select></div>
+<div class="field"><label for="fbMessage" data-ar="تفاصيل التعديل المقترح" data-en="Correction details"></label><textarea id="fbMessage" rows="3" maxlength="2000" required placeholder="اكتب السبب أو المرجع... / Explain the correction..."></textarea></div>
+<button type="submit" data-ar="إرسال التعديل للمشرف" data-en="Submit Correction to Admin">إرسال التعديل للمشرف</button>
+</form>
+</div>
+</div>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -2471,6 +2699,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     answer.className = "message";
     if(result.board?.groups?.length && result.points?.length) {
       renderBoard(answer,result);
+      if (result.mode === "summary") window.MedRefV1?.attachSummaryPoster?.(answer, question, result);
       $("messages").append(answer);
       return;
     }
@@ -2491,6 +2720,9 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     const bodyText = document.createElement("div");
     bodyText.textContent = result.answer || text[lang].noAnswer;
     answer.append(bodyText);
+    if (result.mode === "summary" && result.grounded !== false) {
+      window.MedRefV1?.attachSummaryPoster?.(answer, question, result);
+    }
     if (result.pages?.length) {
       const note=document.createElement("p");
       note.className="small";
@@ -2530,15 +2762,39 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     ],
     [
       "summary",
-      "تلخيص مرجع وبورد",
-      "Board Summary",
+      "تلخيص وبوستر مصوّر",
+      "Summary & Poster",
       "M5 3h14v18H5z M9 8h6M9 12h6M9 16h3",
     ],
     [
       "slides",
-      "عرض تقديمي",
+      "عرض تقديمي (.pptx)",
       "AI Presentation",
       "M3 4h18v12H3zM12 16v5M8 21h8M7 12l3-3 3 2 4-4",
+    ],
+    [
+      "compare",
+      "مقارنة المراجع",
+      "Compare References",
+      "M4 5h7v14H4zM13 5h7v14h-7zM11 12h2",
+    ],
+    [
+      "mcq",
+      "مولّد أسئلة وAnki",
+      "Board MCQs & Anki",
+      "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
+    ],
+    [
+      "osce",
+      "محاكي الشفوي OSCE",
+      "Oral Board Examiner",
+      "M12 2a5 5 0 0 1 5 5v3a5 5 0 0 1-10 0V7a5 5 0 0 1 5-5zM5 20a7 7 0 0 1 14 0",
+    ],
+    [
+      "calculators",
+      "الحاسبات الطبية",
+      "Medical Calculators",
+      "M5 3h14v18H5zM8 7h8M8 11h2M12 11h4M8 15h2M12 15h4",
     ],
     [
       "refs",
@@ -2553,7 +2809,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       "Source Verification",
       "M10 3a7 7 0 1 0 .1 0M15 15l6 6M7 10l2 2 4-4",
     ],
-    ["banks","بنوك الأسئلة","Question Banks","M4 3h16v18H4zM8 8l2 2 5-5M8 14h8M8 17h6"],
+    ["banks","النماذج وبنوك الأسئلة","Boards & Question Banks","M4 3h16v18H4zM8 8l2 2 5-5M8 14h8M8 17h6"],
   ];
   let mode = "home",
     items = [],
@@ -2584,7 +2840,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       en +
       "</small>";
     b.onclick = () => openTool(id);
-    (["ask", "clinical", "summary", "slides"].includes(id)
+    (["ask", "clinical", "summary", "slides", "compare", "mcq", "osce", "calculators"].includes(id)
       ? $("tools")
       : $("resources")
     ).append(b);
@@ -2616,15 +2872,15 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     $("locate").classList.toggle("hidden", !canLocate);
   }
   $("books").onchange = () => { $("pdfPages").value=""; selected(); };
-  const PRO_TOOLS = new Set(["clinical", "summary", "slides", "banks"]);
+  const PRO_TOOLS = new Set(["clinical", "summary", "slides", "compare", "mcq", "osce", "banks"]);
   let authMode = "login",
     allUsers = [];
   function proUpgradeMessage(featureAr, featureEn) {
     const email = meUser?.email || "";
     const contact = meUser?.pro_contact ? tr(" (" + meUser.pro_contact + ")", " (" + meUser.pro_contact + ")") : "";
     return tr(
-      "ميزة «" + featureAr + "» متاحة لحسابات Pro فقط. تواصل مع إدارة المنصة" + contact + " لتفعيل باقة Pro لحسابك: " + email,
-      featureEn + " requires a Pro account. Contact the administrator" + contact + " to activate Pro for: " + email
+      "ميزة «" + featureAr + "» متاحة لحسابات Pro فقط. يمكنك الضغط على «اطلب تفعيل Pro» أو مراسلتنا عبر الدردشة المباشرة" + contact + " لحسابك: " + email,
+      featureEn + " requires a Pro account. Click Request Pro Upgrade or message us via Support Chat" + contact + " for: " + email
     );
   }
   function applyPlanUi() {
@@ -2657,18 +2913,31 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       );
       const desc = document.createElement("div");
       desc.textContent = tr(
-        "المتاح مجاناً: " + (lim.daily_quota || 5) + " أسئلة طبية يومياً · المكتبة العامة · رفع حتى " + (lim.max_private_files || 2) + " ملفات خاصة (" + (lim.max_upload_mb || 10) + " ميجابايت). لتفعيل باقة Pro (200 طلب يومياً + تفسير الفحوصات وتقرير الميتنج + مراجعة البورد + .pptx + بنوك الأسئلة + OCR) تواصل مع المشرف واذكر بريدك: " + meUser.email + contact,
-        "Included in Free: " + (lim.daily_quota || 5) + " questions/day · Public library · up to " + (lim.max_private_files || 2) + " private files (" + (lim.max_upload_mb || 10) + " MB). Ask the administrator to activate Pro for " + meUser.email + contact
+        "المتاح مجاناً: " + (lim.daily_quota || 5) + " أسئلة طبية يومياً · الحاسبات الطبية · المكتبة العامة · رفع حتى " + (lim.max_private_files || 2) + " ملفات خاصة (" + (lim.max_upload_mb || 10) + " ميجابايت). لفتح جميع الميزات الاحترافية (تقرير الميتنج + العروض .pptx + البوستر المصوّر + مقارنة المراجع + مولّد الأسئلة + OSCE + نماذج البورد) اطلب التفعيل الآن لحسابك: " + meUser.email + contact,
+        "Included in Free: " + (lim.daily_quota || 5) + " questions/day · Calculators · Public library · up to " + (lim.max_private_files || 2) + " private files. Request Pro activation for: " + meUser.email + contact
       );
-      banner.append(title, desc);
+      const actBar = document.createElement("div");
+      actBar.className = "after-upload-bar";
+      const reqBtn = document.createElement("button");
+      reqBtn.type = "button";
+      reqBtn.id = "requestProBtn";
+      reqBtn.textContent = tr("⚡ اطلب تفعيل باقة Pro بضغطة زر", "⚡ Request Pro Activation (1-Click)");
+      reqBtn.onclick = run(async () => {
+        reqBtn.disabled = true;
+        await api("/api/upgrade-request", "POST", { note: "Requested from dashboard" });
+        reqBtn.textContent = tr("✓ تم إرسال طلب تفعيل Pro للمشرف", "✓ Pro Request Sent to Admin");
+        $("status").textContent = tr("تم إرسال طلب تفعيل باقة Pro للمشرف بنجاح. يمكنك أيضاً مراسلتنا عبر زر الدردشة بالأسفل.", "Your Pro upgrade request was sent to the admin.");
+      });
+      actBar.append(reqBtn);
+      banner.append(title, desc, actBar);
       $("quickUploadSub").textContent = tr(
-        "المجاني: حتى " + (lim.max_private_files || 2) + " ملفات (PDF نصي · Word · نص حتى " + (lim.max_upload_mb || 10) + " ميجابايت) · الصور وOCR لـ Pro",
-        "Free: up to " + (lim.max_private_files || 2) + " files (text PDF · Word · text up to " + (lim.max_upload_mb || 10) + " MB) · Images & OCR require Pro"
+        "المجاني: حتى " + (lim.max_private_files || 2) + " ملفات (PDF نصي · Word · JSON · نص حتى " + (lim.max_upload_mb || 10) + " ميجابايت) · الصور وOCR لـ Pro",
+        "Free: up to " + (lim.max_private_files || 2) + " files (text PDF · Word · JSON · text up to " + (lim.max_upload_mb || 10) + " MB) · Images & OCR require Pro"
       );
-      $("file").accept = ".pdf,.docx,.txt,.md,.csv,application/pdf";
+      $("file").accept = ".pdf,.docx,.txt,.md,.csv,.json,.jsonl,.gz,application/pdf,application/json,application/gzip";
       $("fileLabel").textContent = tr(
-        "اختر ملفاً (PDF نصي، Word .docx، أو نص حتى " + (lim.max_upload_mb || 10) + " ميجابايت — الصور وOCR لباقة Pro)",
-        "Choose a file (text PDF, Word .docx, or text up to " + (lim.max_upload_mb || 10) + " MB — Images & OCR require Pro)"
+        "اختر ملفاً (PDF نصي، Word .docx، JSON/JSONL.GZ، أو نص حتى " + (lim.max_upload_mb || 10) + " ميجابايت — الصور وOCR لباقة Pro)",
+        "Choose a file (text PDF, Word .docx, JSON/JSONL.GZ, or text up to " + (lim.max_upload_mb || 10) + " MB — Images & OCR require Pro)"
       );
       $("enableOcr").checked = false;
       $("enableOcr").disabled = true;
@@ -2676,7 +2945,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       $("clinicalProTag")?.classList.remove("hidden");
     } else {
       banner.classList.add("hidden");
-      $("file").accept = ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,application/pdf,image/png,image/jpeg,image/webp";
+      $("file").accept = ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,.json,.jsonl,.gz,application/pdf,application/json,application/gzip,image/png,image/jpeg,image/webp";
       $("enableOcr").disabled = false;
       $("ocrProTag").classList.add("hidden");
       $("clinicalProTag")?.classList.add("hidden");
@@ -2982,6 +3251,10 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     $("refs").classList.toggle("hidden", mode !== "refs");
     $("adminPage").classList.toggle("hidden", mode !== "admin");
     $("clinicalPage").classList.toggle("hidden", mode !== "clinical");
+    $("comparePage").classList.toggle("hidden", mode !== "compare");
+    $("mcqPage").classList.toggle("hidden", mode !== "mcq");
+    $("oscePage").classList.toggle("hidden", mode !== "osce");
+    $("calculatorsPage").classList.toggle("hidden", mode !== "calculators");
     $("library").classList.toggle("hidden", mode !== "library");
     $("verify").classList.toggle("hidden", mode !== "verify");
     $("banks").classList.toggle("hidden", mode !== "banks");
@@ -2999,7 +3272,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
           : "Acute Heart Failure";
     const sendLabels = {
       ask: tr("إرسال السؤال", "Ask"),
-      summary: tr("إنشاء ملخص", "Summarize"),
+      summary: tr("إنشاء ملخص وبوستر مصوّر", "Summarize & Build Poster"),
       slides: tr("إنشاء العرض التقديمي (.pptx)", "Create PowerPoint (.pptx)"),
     };
     $("send").textContent = sendLabels[mode] || "";
@@ -3015,6 +3288,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     if (mode === "verify") evidence();
     if (mode === "library" && !items.length)
       $("history").textContent = text[lang].noHistory;
+    window.MedRefV1?.onModeChange?.(mode);
   }
   $("goRefs").onclick = () => openTool("refs");
   async function loadBooks() {
@@ -3053,6 +3327,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     }
     renderLibraryLists();
     renderSlideBooksList();
+    window.MedRefV1?.onBooksLoaded?.();
     render();
   }
   function evidence() {
@@ -3340,6 +3615,8 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
   let qids=[],pos=0,serial=0,edits=[],lastPage=0;
   function tab(active){
     $('readyPanel').classList.toggle('hidden',active!=='readyPanel');
+    $('smartExamImportPanel').classList.toggle('hidden',active!=='smartExamImportPanel');
+    $('smartImportTab').classList.toggle('secondary',active!=='smartExamImportPanel');
     for(const [key,section] of [['studyTab','practice'],['matchTab','matching'],['importTab','importing']]){
       $(key).classList.toggle('secondary',section!==active);
       $(section).classList.toggle('hidden',section!==active)
@@ -3351,8 +3628,8 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     const q=await api('/api/banks/item/'+id);
     if(rev!==serial)return;
     pos=i;save('bankpos:'+q.bank,String(id));
-    const head=node('p',tr('سؤال ','Question ')+(i+1)+' / '+qids.length+' · PDF '+q.page,'muted');
-    if(q.uid)head.append(node('div',[q.subject,q.topic,q.printed?'p. '+q.printed:'',q.number?'Q '+q.number:''].filter(Boolean).join(' · ')));
+    const head=node('p',tr('سؤال ','Question ')+(i+1)+' / '+qids.length+' · '+q.bank+' · PDF '+q.page,'muted');
+    if(q.uid || q.subject)head.append(node('div',[q.subject,q.topic,q.printed?'p. '+q.printed:'',q.number?'Q '+q.number:''].filter(Boolean).join(' · ')));
     const stem=node('h3',q.stem);stem.dir='auto';
     const options=node('div'),feedback=node('div'),pager=node('div','','pair');
     feedback.setAttribute('aria-live','polite');
@@ -3397,8 +3674,12 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     });
     for(const [step,label] of [[-1,tr('السابق','Previous')],[1,tr('التالي','Next')]]){
       const b=node('button',label,step<0?'secondary':'');b.disabled=i+step<0||i+step>=qids.length;
-      b.onclick=run(async()=>{await quizAt(i+step);$('bankList').scrollIntoView()});pager.append(b)
+      b.onclick=run(async()=>{await quizAt(i+step);$('quiz').scrollIntoView()});pager.append(b)
     }
+    const fbBtn=node('button',tr('✏ إرسال تعديل / تصحيح لهذا السؤال','✏ Suggest Edit / Correction'),'secondary');
+    fbBtn.style.width='100%';fbBtn.style.marginTop='8px';
+    fbBtn.onclick=()=>window.MedRefV1?.openQuestionFeedback?.(q);
+    box.append(fbBtn);
   }
   let prepared=null,opened='',groups=[];
   $('readyTab').onclick=()=>tab('readyPanel');
@@ -3617,8 +3898,36 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     printBtn.textContent = tr("طباعة / حفظ PDF", "Print / Save PDF");
     printBtn.onclick = () => window.print();
     toolbar.append(copyBtn, printBtn);
+    if (report.id) {
+      const pptxBtn = document.createElement("a");
+      pptxBtn.id = "exportCasePptx";
+      pptxBtn.className = "download";
+      pptxBtn.style.marginTop = "0";
+      pptxBtn.style.padding = "8px 13px";
+      pptxBtn.style.fontSize = "13px";
+      pptxBtn.href = "/api/history/" + report.id + "/case-pptx";
+      pptxBtn.textContent = tr("⬇ تحويل الحالة إلى PowerPoint للميتنج (.pptx)", "⬇ Export Case to Meeting .pptx");
+      toolbar.append(pptxBtn);
+    }
     head.append(titleWrap, toolbar);
     card.append(head);
+
+    if (report.dosing_alerts?.length) {
+      const dBox = document.createElement("div");
+      dBox.className = "dosing-box";
+      const dTitle = document.createElement("strong");
+      dTitle.textContent = ar ? "⚠ تنبيهات السلامة الدوائية وتعديل الجرعات (كلى / كبد):" : "⚠ Renal & Hepatic Drug Safety Alerts:";
+      const dUl = document.createElement("ul");
+      dUl.style.margin = "0";
+      dUl.style.paddingInlineStart = "18px";
+      for (const al of report.dosing_alerts) {
+        const li = document.createElement("li");
+        li.textContent = (al.drug ? al.drug + ": " : "") + (ar ? al.message_ar : al.message_en);
+        dUl.append(li);
+      }
+      dBox.append(dTitle, dUl);
+      card.append(dBox);
+    }
 
     if (report.problem_representation) {
       const prob = document.createElement("div");
@@ -3627,6 +3936,40 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       strong.textContent = ar ? "التلخيص السريري المركّز (Problem Representation): " : "Problem Representation: ";
       prob.append(strong, document.createTextNode(report.problem_representation));
       card.append(prob);
+    }
+
+    if (report.trends_table?.length) {
+      const trSec = document.createElement("div");
+      trSec.className = "clinical-sec";
+      const h3 = document.createElement("h3");
+      h3.textContent = ar ? "مقارنة الفحوصات التسلسلية (التغيّر عبر الزمن)" : "Serial Lab Trends Comparison";
+      trSec.append(h3);
+      const wrap = document.createElement("div");
+      wrap.className = "lab-table-wrap";
+      const tbl = document.createElement("table");
+      tbl.className = "lab-table";
+      const thead = document.createElement("thead");
+      const htr = document.createElement("tr");
+      for (const col of (ar ? ["الفحص", "السابق", "الحالي", "التغيّر", "الملاحظة السريرية"] : ["Test", "Previous", "Current", "Delta", "Clinical Alert"])) {
+        const th = document.createElement("th");
+        th.textContent = col;
+        htr.append(th);
+      }
+      thead.append(htr);
+      const tbody = document.createElement("tbody");
+      for (const r of report.trends_table) {
+        const trEl = document.createElement("tr");
+        for (const val of [r.test, r.previous, r.current, r.delta, r.alert]) {
+          const td = document.createElement("td");
+          td.textContent = val || "—";
+          trEl.append(td);
+        }
+        tbody.append(trEl);
+      }
+      tbl.append(thead, tbody);
+      wrap.append(tbl);
+      trSec.append(wrap);
+      card.append(trSec);
     }
 
     if (report.abnormal_table?.length) {
@@ -3745,6 +4088,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       fd.append("notes", notes);
       fd.append("style", $("clinicalStyle").value);
       fd.append("lang", $("clinicalLang").value);
+      if ($("clinicalTrends")?.checked) fd.append("compare_trends", "1");
       for (const f of selectedClinicalFiles) {
         fd.append("files", f);
       }
@@ -3777,6 +4121,25 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
   $("afterUploadClinical").onclick = () => openTool("clinical");
   $("quickAdminUsers").onclick = () => openTool("admin");
 
+  window.MedRefApp = {
+    $,
+    api,
+    run,
+    tr,
+    getLang: () => lang,
+    getBooks: () => books,
+    getUser: () => meUser,
+    getMode: () => mode,
+    openTool,
+    loadBooks,
+    loadUsers,
+    loadBanks,
+    tab,
+    quizAt,
+    setQids: (ids) => { qids = ids; },
+    getCsrf: () => csrf,
+  };
+
   async function start() {
     const config = await api("/api/config");
     window.allowRegistration = !!config.allow_registration;
@@ -3794,8 +4157,10 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       route();
       $("auth").classList.add("hidden");
       $("workspace").classList.remove("hidden");
+      $("chatFab").classList.remove("hidden");
       if (result.user.admin) {
         $("readyTab").classList.remove("hidden");
+        $("smartImportTab").classList.remove("hidden");
         $("importTab").classList.remove("hidden");
         $("uploadShot").classList.remove("hidden");
         $("uploadScopeBox").classList.remove("hidden");
@@ -3803,11 +4168,13 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
         $("locate").classList.remove("hidden");
       }
       await Promise.all([loadBooks(), loadHistory()]);
+      window.MedRefV1?.onReady?.();
     }
   }
   run(start)();
 })();
 </script>
+<script src="/static/v1_features.js?v=1"></script>
 </body></html>"""
 
 
@@ -4977,6 +5344,16 @@ Return ONLY valid JSON with this exact schema:
       "interpretation": "Concise 1-line medical interpretation"
     }}
   ],
+  "trends_table": [
+    {{
+      "test": "Test name when serial/repeated values across dates/reports are detected (e.g., Creatinine, Hb)",
+      "previous": "Earlier value with date/report if shown",
+      "current": "Latest value with date/report if shown",
+      "delta": "Direction & magnitude (e.g., ↑ +1.1 mg/dL or ↓ -2.5 g/dL)",
+      "direction": "WORSENING | IMPROVING | STABLE",
+      "alert": "Brief clinical significance of this serial trend"
+    }}
+  ],
   "sections": [
     {{
       "key": "section key from list below",
@@ -4990,7 +5367,7 @@ Return ONLY valid JSON with this exact schema:
 Required sections:
 {section_spec}
 
-If no abnormal laboratory values are present (or no labs were uploaded), return an empty array for "abnormal_table". Keep all points high-yield, crisp, non-repetitive, and ready for immediate presentation to board attendings."""
+If no abnormal laboratory values are present (or no labs were uploaded), return an empty array for "abnormal_table". If serial/multi-date lab comparisons exist across the uploaded reports or notes, populate "trends_table"; otherwise return an empty array []. Keep all points high-yield, crisp, non-repetitive, and ready for immediate presentation to board attendings."""
 
 
 def _build_clinical_report_text(parsed: dict, ar: bool) -> str:
@@ -5033,11 +5410,13 @@ def clinical_case_report(user_row):
         notes = str(data.get("notes") or "").strip()
         lang_code = "en" if data.get("lang") == "en" else "ar"
         style = str(data.get("style") or "meeting").strip().lower()
+        compare_trends = bool(data.get("compare_trends"))
         uploaded_files = []
     else:
         notes = str(request.form.get("notes") or "").strip()
         lang_code = "en" if request.form.get("lang") == "en" else "ar"
         style = str(request.form.get("style") or "meeting").strip().lower()
+        compare_trends = str(request.form.get("compare_trends") or "").strip().lower() in {"1", "true", "yes", "on"}
         uploaded_files = [f for f in request.files.getlist("files") if f and f.filename]
         single = request.files.get("file")
         if single and single.filename and not uploaded_files:
@@ -5112,6 +5491,7 @@ def clinical_case_report(user_row):
     prompt = clinical_case_prompt(language, style, bool(notes), bool(extracted_files))
     payload_obj = {
         "style": style,
+        "compare_serial_trends": compare_trends or len(extracted_files) >= 2,
         "doctor_notes": notes,
         "lab_files": [
             {"filename": f["filename"], "file_type": f["file_type"], "text": f["text"]}
@@ -5156,6 +5536,28 @@ def clinical_case_report(user_row):
                 "interpretation": str(row.get("interpretation") or "").strip(),
             }
         )
+
+    raw_trends = parsed.get("trends_table") if isinstance(parsed.get("trends_table"), list) else []
+    trends_table = []
+    for row in raw_trends:
+        if not isinstance(row, dict):
+            continue
+        t_name = str(row.get("test") or "").strip()
+        if not t_name:
+            continue
+        trends_table.append(
+            {
+                "test": t_name,
+                "previous": str(row.get("previous") or "—").strip(),
+                "current": str(row.get("current") or "—").strip(),
+                "delta": str(row.get("delta") or "").strip(),
+                "direction": str(row.get("direction") or "STABLE").strip().upper()[:20],
+                "alert": str(row.get("alert") or "").strip(),
+            }
+        )
+
+    combined_clinical_text = notes + "\n" + "\n".join(f["text"] for f in extracted_files)
+    dosing_alerts = check_renal_hepatic_dosing(combined_clinical_text)
 
     raw_sections = parsed.get("sections") if isinstance(parsed.get("sections"), list) else []
     sections = []
@@ -5208,6 +5610,8 @@ def clinical_case_report(user_row):
         "title": title,
         "problem_representation": problem_representation,
         "abnormal_table": abnormal_table,
+        "trends_table": trends_table,
+        "dosing_alerts": dosing_alerts,
         "sections": sections,
         "ready_report_text": ready_text,
         "answer": ready_text,
@@ -5258,12 +5662,6 @@ def clinical_case_report(user_row):
 @app.get("/api/history/<int:chat_id>/pptx")
 @require_auth(pro=True)
 def export_presentation(user_row, chat_id: int):
-    from pptx import Presentation
-    from pptx.dml.color import RGBColor
-    from pptx.enum.shapes import MSO_SHAPE
-    from pptx.enum.text import PP_ALIGN
-    from pptx.util import Inches, Pt
-
     with db() as conn:
         row = conn.execute(
             "SELECT question,answer FROM chats WHERE id=%s AND owner_id=%s",
@@ -5277,257 +5675,31 @@ def export_presentation(user_row, chat_id: int):
         return jsonify(error="Saved response could not be read"), 400
     if result.get("mode") != "slides" or not result.get("sources"):
         return jsonify(error="No source-supported presentation points are available"), 400
-
-    ar = result.get("lang") == "ar" or bool(re.search(r"[\u0600-\u06FF]", result.get("deck_title") or row["question"] or ""))
-    align = PP_ALIGN.RIGHT if ar else PP_ALIGN.LEFT
-
-    def _apply_dir(paragraph, is_rtl: bool, alignment):
-        paragraph.alignment = alignment
-        if is_rtl:
-            pPr = paragraph._p.get_or_add_pPr()
-            pPr.set("rtl", "1")
-
-    NAVY = RGBColor(14, 58, 83)
-    TEAL = RGBColor(11, 122, 117)
-    MINT = RGBColor(186, 238, 232)
-    ICE = RGBColor(244, 248, 250)
-    WHITE = RGBColor(255, 255, 255)
-    INK = RGBColor(26, 43, 54)
-    MUTED = RGBColor(92, 112, 124)
-    BORDER = RGBColor(210, 224, 230)
-
-    presentation = Presentation()
-    presentation.slide_width = Inches(13.333)
-    presentation.slide_height = Inches(7.5)
-    blank_layout = presentation.slide_layouts[6]
-
-    slides_data = result.get("slides")
-    if not isinstance(slides_data, list) or not slides_data:
-        # Backward compatibility with legacy saved slide decks
-        claims = result.get("points") or result["answer"].split("\n\n")
-        slides_data = []
-        for idx, (claim, source) in enumerate(zip(claims, result["sources"]), start=1):
-            citation = source.get("citation") or f"{source.get('filename') or source['title']} · Page {source['page']}"
-            slides_data.append(
-                {
-                    "title": (f"النقطة الرئيسية {idx}" if ar else f"Key Point {idx}"),
-                    "bullets": [claim[:500]],
-                    "speaker_notes": source.get("quote") or "",
-                    "citation": citation,
-                    "quote": source.get("quote") or "",
-                }
-            )
-
-    deck_title = str(result.get("deck_title") or row["question"] or "MedReference AI").strip()[:140]
-    deck_subtitle = str(result.get("deck_subtitle") or "").strip() or (
-        "عرض تقديمي طبي موثّق وقابل للتعديل من المراجع المحددة"
-        if ar
-        else "Editable evidence-based medical presentation from selected references"
-    )
-    refs_list = result.get("references_used") or sorted(
-        {str(s.get("title") or s.get("filename") or "").strip() for s in result["sources"] if s.get("title") or s.get("filename")}
-    )
-
-    # 1. Cover Slide (100% editable native shapes)
-    cover = presentation.slides.add_slide(blank_layout)
-    bg = cover.background.fill
-    bg.solid()
-    bg.fore_color.rgb = NAVY
-
-    accent_bar = cover.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(13.333), Inches(0.28))
-    accent_bar.fill.solid()
-    accent_bar.fill.fore_color.rgb = TEAL
-    accent_bar.line.fill.background()
-
-    brand_box = cover.shapes.add_textbox(Inches(0.9), Inches(0.85), Inches(11.5), Inches(0.6))
-    bf = brand_box.text_frame
-    bf.word_wrap = True
-    bp = bf.paragraphs[0]
-    bp.text = "✚  MedReference AI"
-    bp.font.size = Pt(16)
-    bp.font.bold = True
-    bp.font.color.rgb = MINT
-    _apply_dir(bp, ar, align)
-
-    title_box = cover.shapes.add_textbox(Inches(0.9), Inches(1.85), Inches(11.5), Inches(2.2))
-    tf = title_box.text_frame
-    tf.word_wrap = True
-    tp = tf.paragraphs[0]
-    tp.text = deck_title
-    tp.font.size = Pt(38 if len(deck_title) < 65 else 30)
-    tp.font.bold = True
-    tp.font.color.rgb = WHITE
-    _apply_dir(tp, ar, align)
-
-    sub_box = cover.shapes.add_textbox(Inches(0.9), Inches(4.15), Inches(11.5), Inches(1.0))
-    sf = sub_box.text_frame
-    sf.word_wrap = True
-    sp = sf.paragraphs[0]
-    sp.text = deck_subtitle
-    sp.font.size = Pt(18)
-    sp.font.color.rgb = MINT
-    _apply_dir(sp, ar, align)
-
-    if refs_list:
-        ref_cover = cover.shapes.add_textbox(Inches(0.9), Inches(5.35), Inches(11.5), Inches(0.9))
-        rf = ref_cover.text_frame
-        rf.word_wrap = True
-        rp = rf.paragraphs[0]
-        prefix = "المراجع المعتمدة: " if ar else "Selected References: "
-        rp.text = prefix + " · ".join(refs_list[:5])
-        rp.font.size = Pt(13)
-        rp.font.color.rgb = WHITE
-        _apply_dir(rp, ar, align)
-
-    foot_cover = cover.shapes.add_textbox(Inches(0.9), Inches(6.55), Inches(11.5), Inches(0.55))
-    ff = foot_cover.text_frame
-    ff.word_wrap = True
-    fp = ff.paragraphs[0]
-    fp.text = (
-        "مسودة تعليمية طبية قابلة للتعديل — يُرجى مراجعة المحتوى والمصادر سريرياً قبل العرض"
-        if ar
-        else "Editable medical education draft — verify clinical content and citations prior to presentation"
-    )
-    fp.font.size = Pt(11)
-    fp.font.color.rgb = MINT
-    _apply_dir(fp, ar, align)
-
-    total_slides = len(slides_data) + 2
-
-    # 2. Content Slides (Editable Title, Editable Native Bullets Card, Editable Citation Footer, Speaker Notes)
-    for idx, sl in enumerate(slides_data, start=1):
-        slide = presentation.slides.add_slide(blank_layout)
-        sbg = slide.background.fill
-        sbg.solid()
-        sbg.fore_color.rgb = ICE
-
-        header_band = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(13.333), Inches(1.22))
-        header_band.fill.solid()
-        header_band.fill.fore_color.rgb = NAVY
-        header_band.line.fill.background()
-
-        teal_strip = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0), Inches(1.22), Inches(13.333), Inches(0.08))
-        teal_strip.fill.solid()
-        teal_strip.fill.fore_color.rgb = TEAL
-        teal_strip.line.fill.background()
-
-        # Slide title
-        h_box = slide.shapes.add_textbox(Inches(0.75), Inches(0.22), Inches(10.6), Inches(0.82))
-        hf = h_box.text_frame
-        hf.word_wrap = True
-        hp = hf.paragraphs[0]
-        hp.text = str(sl.get("title") or f"Slide {idx}")[:140]
-        hp.font.size = Pt(24)
-        hp.font.bold = True
-        hp.font.color.rgb = WHITE
-        _apply_dir(hp, ar, align)
-
-        # Slide number badge
-        num_left = Inches(0.45) if ar else Inches(11.6)
-        num_box = slide.shapes.add_textbox(num_left, Inches(0.32), Inches(1.3), Inches(0.6))
-        np_p = num_box.text_frame.paragraphs[0]
-        np_p.text = f"{idx + 1} / {total_slides}"
-        np_p.font.size = Pt(13)
-        np_p.font.bold = True
-        np_p.font.color.rgb = MINT
-        np_p.alignment = PP_ALIGN.LEFT if ar else PP_ALIGN.RIGHT
-
-        # White content card
-        card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.65), Inches(1.6), Inches(12.03), Inches(4.95))
-        card.fill.solid()
-        card.fill.fore_color.rgb = WHITE
-        card.line.color.rgb = BORDER
-        card.line.width = Pt(1)
-
-        # Editable bullet text frame inside card
-        body_box = slide.shapes.add_textbox(Inches(0.95), Inches(1.85), Inches(11.43), Inches(4.45))
-        frame = body_box.text_frame
-        frame.word_wrap = True
-        bullets = sl.get("bullets") or []
-        bullet_font_size = Pt(20 if len(bullets) <= 4 else 17)
-        for b_i, bullet_text in enumerate(bullets):
-            p = frame.paragraphs[0] if b_i == 0 else frame.add_paragraph()
-            p.text = f"•  {str(bullet_text).strip()}"
-            p.font.size = bullet_font_size
-            p.font.color.rgb = INK
-            p.space_after = Pt(12)
-            _apply_dir(p, ar, align)
-
-        # Bottom source citation bar
-        citation = str(sl.get("citation") or "").strip()
-        src_box = slide.shapes.add_textbox(Inches(0.7), Inches(6.72), Inches(11.9), Inches(0.55))
-        src_frame = src_box.text_frame
-        src_frame.word_wrap = True
-        sp_p = src_frame.paragraphs[0]
-        sp_p.text = (("المصدر: " if ar else "Source: ") + citation)[:180]
-        sp_p.font.size = Pt(12)
-        sp_p.font.color.rgb = MUTED
-        _apply_dir(sp_p, ar, align)
-
-        # Presenter Speaker Notes (editable in PowerPoint Presenter View)
-        notes_parts = []
-        if sl.get("speaker_notes"):
-            notes_parts.append(str(sl["speaker_notes"]).strip())
-        if sl.get("quote"):
-            notes_parts.append(("الاقتباس الموثّق:\n" if ar else "Verified Quote:\n") + str(sl["quote"]).strip())
-        if citation:
-            notes_parts.append(("المصدر: " if ar else "Reference: ") + citation)
-        if notes_parts:
-            slide.notes_slide.notes_text_frame.text = "\n\n".join(notes_parts)
-
-    # 3. Final References Summary Slide
-    ref_slide = presentation.slides.add_slide(blank_layout)
-    rbg = ref_slide.background.fill
-    rbg.solid()
-    rbg.fore_color.rgb = ICE
-
-    r_head = ref_slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(13.333), Inches(1.22))
-    r_head.fill.solid()
-    r_head.fill.fore_color.rgb = NAVY
-    r_head.line.fill.background()
-
-    r_strip = ref_slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0), Inches(1.22), Inches(13.333), Inches(0.08))
-    r_strip.fill.solid()
-    r_strip.fill.fore_color.rgb = TEAL
-    r_strip.line.fill.background()
-
-    rh_box = ref_slide.shapes.add_textbox(Inches(0.75), Inches(0.24), Inches(11.8), Inches(0.8))
-    rhp = rh_box.text_frame.paragraphs[0]
-    rhp.text = "المراجع والمصادر الموثّقة" if ar else "Verified References & Sources"
-    rhp.font.size = Pt(26)
-    rhp.font.bold = True
-    rhp.font.color.rgb = WHITE
-    _apply_dir(rhp, ar, align)
-
-    unique_citations = []
-    for s in result["sources"]:
-        c = s.get("citation") or f"{s.get('filename') or s['title']} · Page {s['page']}"
-        if c not in unique_citations:
-            unique_citations.append(c)
-
-    r_body = ref_slide.shapes.add_textbox(Inches(0.9), Inches(1.7), Inches(11.5), Inches(5.1))
-    rf = r_body.text_frame
-    rf.word_wrap = True
-    for i, c in enumerate(unique_citations[:18], start=1):
-        p = rf.paragraphs[0] if i == 1 else rf.add_paragraph()
-        p.text = f"{i}. {c}"
-        p.font.size = Pt(15)
-        p.font.color.rgb = INK
-        p.space_after = Pt(8)
-        _apply_dir(p, ar, align)
-
-    slug = re.sub(r"[^a-zA-Z0-9]+", "-", deck_title).strip("-").lower()[:40]
-    download_name = f"MedReferenceAI-{slug}.pptx" if slug else "MedReferenceAI-presentation.pptx"
-
-    output = BytesIO()
-    presentation.save(output)
-    output.seek(0)
+    output, download_name = build_topic_presentation_pptx(result, row["question"])
     return send_file(
         output,
         as_attachment=True,
         download_name=download_name,
         mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation",
     )
+
+
+register_v1_features(
+    app,
+    db_fn=lambda: db(),
+    require_auth=require_auth,
+    generate_fn=lambda *a, **kw: generate(*a, **kw),
+    gemini_request_fn=lambda *a, **kw: gemini_request(*a, **kw),
+    retrieve_fn=lambda *a, **kw: retrieve(*a, **kw),
+    get_accessible_book_fn=lambda *a, **kw: get_accessible_book(*a, **kw),
+    original_quote_fn=lambda *a, **kw: original_quote(*a, **kw),
+    is_admin_fn=is_admin,
+    is_pro_fn=is_pro,
+    plan_limits_fn=plan_limits,
+    bank_norm_fn=bank_norm,
+    parse_page_fn=parse_page,
+    AIServiceError=AIServiceError,
+)
 
 
 @app.errorhandler(CSRFError)
@@ -5594,7 +5766,7 @@ def security_headers(response):
     else:
         response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "same-origin"
-    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=()"
     return response
 
 

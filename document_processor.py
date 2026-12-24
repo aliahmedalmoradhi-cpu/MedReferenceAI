@@ -9,6 +9,7 @@ Supports:
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import os
 import re
@@ -36,11 +37,16 @@ SUPPORTED_EXTENSIONS: dict[str, tuple[str, str]] = {
     ".txt": ("text", "text/plain"),
     ".md": ("text", "text/markdown"),
     ".csv": ("text", "text/csv"),
+    ".json": ("json", "application/json"),
+    ".jsonl": ("json", "application/x-ndjson"),
+    ".json.gz": ("json", "application/gzip"),
+    ".jsonl.gz": ("json", "application/gzip"),
 }
 
 MAX_PDF_PAGES = 3000
 MAX_PASSAGES = 12000
 MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_GZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MIN_NATIVE_PDF_PAGE_CHARS = 40
 CHUNK_SIZE = 1400
 CHUNK_OVERLAP = 180
@@ -75,7 +81,14 @@ def sanitize_filename(filename: str) -> str:
 def detect_file_type(filename: str) -> tuple[str, str, str]:
     """Return (extension, file_type, mime_type) or raise DocumentProcessingError."""
     clean = sanitize_filename(filename)
-    ext = Path(clean).suffix.lower()
+    low = clean.lower()
+    ext = ""
+    for compound in (".jsonl.gz", ".json.gz"):
+        if low.endswith(compound):
+            ext = compound
+            break
+    if not ext:
+        ext = Path(clean).suffix.lower()
     if ext not in SUPPORTED_EXTENSIONS:
         allowed = ", ".join(sorted(SUPPORTED_EXTENSIONS))
         raise DocumentProcessingError(
@@ -516,6 +529,174 @@ def _process_text(
     )
 
 
+def _decompress_gzip_bounded(raw: bytes) -> bytes:
+    """Decompress gzip safely with a hard ceiling against gzip bombs."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with gzip.GzipFile(fileobj=BytesIO(raw), mode="rb") as gz:
+            while True:
+                block = gz.read(256 * 1024)
+                if not block:
+                    break
+                total += len(block)
+                if total > MAX_GZIP_UNCOMPRESSED_BYTES:
+                    raise DocumentProcessingError(
+                        "حجم الملف المضغوط بعد فك الضغط يتجاوز الحد الآمن (100 ميغابايت). / "
+                        "Decompressed gzip archive exceeds the safe 100 MB limit."
+                    )
+                chunks.append(block)
+    except DocumentProcessingError:
+        raise
+    except Exception:
+        raise DocumentProcessingError(
+            "تعذّر فك ضغط ملف .gz. تأكد أن الملف سليم وغير تالف. / "
+            "Could not decompress .gz file. Ensure it is a valid gzip archive."
+        ) from None
+    return b"".join(chunks)
+
+
+def _flatten_json_record(record: object, fallback_idx: int) -> tuple[int, str, str]:
+    """Convert a structured medical JSON/JSONL record into (page_num, label, text)."""
+    if isinstance(record, str):
+        return fallback_idx, f"Record {fallback_idx}", record.strip()
+    if not isinstance(record, dict):
+        return fallback_idx, f"Record {fallback_idx}", json.dumps(record, ensure_ascii=False)
+
+    page_val = record.get("page") or record.get("page_number") or record.get("printed") or record.get("id")
+    page_num = fallback_idx
+    if isinstance(page_val, int) and 1 <= page_val <= 100000:
+        page_num = page_val
+    elif isinstance(page_val, str) and page_val.strip().isdecimal():
+        val = int(page_val.strip())
+        if 1 <= val <= 100000:
+            page_num = val
+
+    title_parts = [
+        str(record.get(k) or "").strip()
+        for k in ("chapter", "subject", "system", "topic", "section", "heading", "title")
+        if str(record.get(k) or "").strip()
+    ]
+    label = " · ".join(dict.fromkeys(title_parts))[:110] or f"Record {fallback_idx}"
+
+    # Extract main textual content cleanly
+    body_parts: list[str] = []
+    if title_parts:
+        body_parts.append(" — ".join(dict.fromkeys(title_parts)))
+    for key in ("text", "body", "content", "passage", "abstract", "summary", "stem", "question"):
+        val = record.get(key)
+        if isinstance(val, str) and val.strip():
+            body_parts.append(val.strip())
+        elif isinstance(val, list):
+            joined = "\n".join(str(x).strip() for x in val if str(x).strip())
+            if joined:
+                body_parts.append(joined)
+    if isinstance(record.get("choices"), list) and record["choices"]:
+        opts = "\n".join(f"{chr(65 + i)}. {str(c).strip()}" for i, c in enumerate(record["choices"][:8]))
+        body_parts.append(opts)
+    for key in ("answer", "explanation", "note", "notes", "discussion", "key_points", "bullets"):
+        val = record.get(key)
+        if isinstance(val, str) and val.strip():
+            body_parts.append(val.strip())
+        elif isinstance(val, list):
+            joined = "\n".join(f"- {str(x).strip()}" for x in val if str(x).strip())
+            if joined:
+                body_parts.append(joined)
+
+    if not body_parts:
+        # Fallback: flatten scalar string fields
+        for k, v in record.items():
+            if isinstance(v, str) and v.strip():
+                body_parts.append(f"{k}: {v.strip()}")
+            elif isinstance(v, (int, float)):
+                body_parts.append(f"{k}: {v}")
+
+    return page_num, label, "\n".join(body_parts).replace("\x00", "").strip()
+
+
+def _process_json(
+    raw: bytes, ext: str, mime_type: str, original_filename: str
+) -> ProcessedDocument:
+    payload_bytes = _decompress_gzip_bounded(raw) if ext.endswith(".gz") else raw
+    decoded = _decode_text(payload_bytes).replace("\x00", "").strip()
+    if not decoded:
+        raise DocumentProcessingError("ملف JSON فارغ. / JSON file is empty.")
+
+    records: list[object] = []
+    if ext in (".jsonl", ".jsonl.gz"):
+        for line_no, line in enumerate(decoded.splitlines(), start=1):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                records.append(json.loads(s))
+            except json.JSONDecodeError:
+                raise DocumentProcessingError(
+                    f"خطأ في صيغة JSONL عند السطر {line_no}. / Invalid JSONL at line {line_no}."
+                ) from None
+    else:
+        try:
+            parsed = json.loads(decoded)
+        except json.JSONDecodeError:
+            # Tolerate NDJSON uploaded with .json extension
+            parsed = None
+            for line in decoded.splitlines():
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    records.append(json.loads(s))
+                except json.JSONDecodeError:
+                    raise DocumentProcessingError(
+                        "ملف JSON غير صالح. تأكد من سلامة الصيغة. / Invalid JSON file."
+                    ) from None
+        if parsed is not None:
+            if isinstance(parsed, list):
+                records = parsed
+            elif isinstance(parsed, dict):
+                container = None
+                for k in ("items", "pages", "sections", "passages", "chunks", "records", "chapters", "entries", "data"):
+                    if isinstance(parsed.get(k), list) and parsed[k]:
+                        container = parsed[k]
+                        break
+                if container is not None:
+                    records = container
+                else:
+                    records = [parsed]
+            else:
+                records = [parsed]
+
+    passages: list[tuple[int, str, str]] = []
+    max_page = 0
+    for idx, rec in enumerate(records, start=1):
+        pnum, label, text = _flatten_json_record(rec, idx)
+        if not text:
+            continue
+        max_page = max(max_page, pnum)
+        for piece in chunk_text(text, min_chars=15):
+            passages.append((pnum, label, piece))
+            if len(passages) > MAX_PASSAGES:
+                raise DocumentProcessingError(
+                    "ملف JSON كبير جداً (تجاوز الحد الأقصى للمقاطع). قسّمه إلى ملفات أصغر. / "
+                    "JSON dataset exceeds maximum indexed passages."
+                )
+
+    if not passages:
+        raise DocumentProcessingError(
+            "لم يُعثر على نص قابل للفهرسة داخل ملف JSON. / No indexable text found in JSON file."
+        )
+
+    return ProcessedDocument(
+        file_type="json",
+        mime_type=mime_type,
+        extension=ext,
+        original_filename=original_filename,
+        pages=max(1, len(records), max_page if max_page <= 10000 else len(records)),
+        passages=passages,
+        processing_mode="structured_json",
+    )
+
+
 def process_uploaded_file(
     raw: bytes,
     filename: str,
@@ -555,4 +736,6 @@ def process_uploaded_file(
         )
     if file_type == "docx":
         return _process_docx(raw, clean_name)
+    if file_type == "json":
+        return _process_json(raw, ext, mime_type, clean_name)
     return _process_text(raw, ext, mime_type, clean_name)

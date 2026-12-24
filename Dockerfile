@@ -14,7 +14,7 @@ RUN adduser --disabled-password --gecos "" appuser
 COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
-COPY --chown=appuser:appuser app.py document_processor.py storage_backend.py ./
+COPY --chown=appuser:appuser app.py document_processor.py storage_backend.py pptx_builder.py clinical_tools.py features_blueprint.py ./
 COPY --chown=appuser:appuser static ./static
 COPY --chown=appuser:appuser templates ./templates
 
