@@ -341,6 +341,10 @@ class InMemoryDB:
             self._seq["chats"] += 1
             self.chats.append({"id": self._seq["chats"], "owner_id": uid, "question": question, "answer": answer})
             return FakeResult([{"id": self._seq["chats"]}])
+        if "from chats where id=%s and owner_id=%s" in q_low:
+            cid, uid = params
+            rows = [dict(c) for c in self.chats if c["id"] == cid and c["owner_id"] == uid]
+            return FakeResult(rows)
         if "from chats where owner_id=%s" in q_low:
             (uid,) = params
             rows = [dict(c) for c in reversed(self.chats) if c["owner_id"] == uid]
@@ -980,10 +984,26 @@ def test_home_page_renders_with_upgrade_elements(env):
     assert 'id="createUserForm"' in html
     assert 'accept=".pdf,.png,.jpg,.jpeg' in html
     assert 'type="file" multiple' in html
-    assert 'value="clinical"' in html
+    assert 'id="adminPage"' in html
+    assert 'id="clinicalPage"' in html
+    assert 'id="clinicalForm"' in html
+    assert 'id="clinicalNotes"' in html
+    assert 'id="clinicalFiles"' in html
+    assert 'id="clinicalStyle"' in html
+    assert 'id="clinicalLang"' in html
+    assert 'id="slideRefPicker"' in html
+    assert 'id="slideBooksList"' in html
+    assert 'id="slideSelectAll"' in html
+    assert 'id="slideClearAll"' in html
     assert 'data-ar="البريد الإلكتروني"' in html
     assert 'data-ar-placeholder="10 إلى 128 حرفاً"' in html
     assert 'id="register" type="button" class="hidden"' in html
+    # Confirm Admin panel is no longer nested inside #refs
+    refs_section = html.split('<div id="refs" class="hidden">', 1)[1].split('<div id="adminPage" class="hidden">', 1)[0]
+    assert 'id="adminUsersBox"' not in refs_section
+    assert 'id="createUserForm"' not in refs_section
+    # Confirm reference dropdown picker is excluded from clinical, admin, and slides (slides uses multi-ref checkboxes)
+    assert 'const needsPicker = ["ask", "summary", "refs"].includes(mode);' in html
 
 
 def test_favicon_and_hf_spaces_iframe_headers(env, monkeypatch):
@@ -1212,4 +1232,300 @@ def test_cross_language_ask_across_multiple_private_short_images(env, monkeypatc
     assert seen_files == {"iron1.png", "iron2.png"}
     assert data["grounded"] is True
     assert data["sources"][0]["quote"] == "Ferritin: 6 ng/mL"
+
+
+def test_dedicated_clinical_case_meeting_report_with_notes_and_lab_images(env, monkeypatch):
+    ocr_outputs = iter([
+        "CBC: Hb 8.9 g/dL (Ref 13.0-17.0) L, WBC 14.2 x10^9/L H, PLT 230",
+        "Renal & Electrolytes: Creatinine 2.4 mg/dL (Ref 0.7-1.3) H, K+ 5.9 mmol/L (Ref 3.5-5.0) H, Na 136 mmol/L",
+    ])
+    monkeypatch.setattr(
+        medref,
+        "gemini_request",
+        lambda model, method, payload: {
+            "candidates": [{"content": {"parts": [{"text": json.dumps({"text": next(ocr_outputs)})}]}}]
+        },
+    )
+
+    captured_payload = {}
+
+    def fake_generate(prompt, payload, board=False):
+        assert board is True
+        assert "Morning Meeting" in prompt or "morning meeting" in prompt.lower()
+        captured_payload.update(json.loads(payload))
+        return json.dumps({
+            "title": "تقرير حالة: ذكر 58 سنة بضيق نفس حاد وقصور كلوي وفرط بوتاسيوم",
+            "problem_representation": "58-year-old male smoker with DM/HTN presenting with 3-day progressive dyspnea, volume overload, AKI (Cr 2.4 mg/dL), and hyperkalemia (K+ 5.9 mmol/L).",
+            "abnormal_table": [
+                {
+                    "test": "Hemoglobin (Hb)",
+                    "value": "8.9 g/dL",
+                    "reference": "13.0–17.0 g/dL",
+                    "flag": "LOW",
+                    "source": "cbc.png",
+                    "interpretation": "فقر دم متوسط يستدعي تقييم سببه (مزمن كلوي أو نقص حديد).",
+                },
+                {
+                    "test": "Potassium (K+)",
+                    "value": "5.9 mmol/L",
+                    "reference": "3.5–5.0 mmol/L",
+                    "flag": "CRITICAL",
+                    "source": "renal.png",
+                    "interpretation": "فرط بوتاسيوم دم يتطلب تخطيط قلب (ECG) وتقييم عاجل.",
+                },
+            ],
+            "sections": [
+                {"key": "chief_complaint", "heading": "الشكوى الرئيسية", "items": ["ضيق نفس متزايد منذ 3 أيام."]},
+                {"key": "hpi", "heading": "تاريخ المرض الحالي (HPI)", "items": ["ذكر 58 سنة مدخن لديه سكري وضغط، يعاني من ضيق نفس منذ 3 أيام يزداد بالاستلقاء مع تورم بالقدمين."]},
+                {"key": "examination", "heading": "الفحص السريري المنظّم", "items": ["BP 150/90، HR 104، SpO2 91%، ارتفاع JVP وخراخر ثنائية القاعدة."]},
+                {"key": "lab_interpretation", "heading": "تفسير الفحوصات المختصر", "items": ["قصور كلوي مع فرط بوتاسيوم (K+ 5.9) وفقر دم (Hb 8.9)."]},
+                {"key": "assessment", "heading": "التقييم السريري والتشخيص التفريقي", "items": ["قصور قلب احتقاني حاد مترافق مع متلازمة قلبية كلوية (Cardiorenal syndrome)."]},
+                {"key": "plan", "heading": "الخطة المقترحة للنقاش في الميتنج", "items": ["إجراء ECG فوري، تقييم بروتوكول فرط البوتاسيوم، وإعادة تقييم الجرعة المدرّة."]},
+            ],
+            "ready_report_text": "تقرير حالة سريرية جاهز للميتنج\n- الشكوى: ضيق نفس منذ 3 أيام\n- الفحوصات: Hb 8.9 g/dL, Cr 2.4 mg/dL, K+ 5.9 mmol/L",
+        })
+
+    monkeypatch.setattr(medref, "generate", fake_generate)
+
+    doc_c = env["login"]("doctor.a@medref.test", "DoctorAPass123!")
+    books_before = len(env["db"].books)
+
+    resp = doc_c.post(
+        "/api/clinical-case",
+        data={
+            "notes": "58M smoker DM HTN sob 3 days orthopnea LL edema++ BP 150/90 HR 104 SpO2 91% raised JVP bibasal crackles",
+            "style": "meeting",
+            "lang": "ar",
+            "files": [
+                (BytesIO(_distinct_png((220, 230, 240))), "cbc.png"),
+                (BytesIO(_distinct_png((240, 225, 220))), "renal.png"),
+            ],
+        },
+        content_type="multipart/form-data",
+    )
+    assert resp.status_code == 200, resp.get_json()
+    body = resp.get_json()
+
+    # Must NOT pollute the books/references library
+    assert len(env["db"].books) == books_before
+    # Must include raw doctor notes AND both OCR lab files in payload sent to AI
+    assert "bibasal crackles" in captured_payload["doctor_notes"]
+    assert {f["filename"] for f in captured_payload["lab_files"]} == {"cbc.png", "renal.png"}
+    assert body["mode"] == "clinical_case"
+    assert body["style"] == "meeting"
+    assert len(body["abnormal_table"]) == 2
+    assert any(r["flag"] == "CRITICAL" for r in body["abnormal_table"])
+    assert len(body["sections"]) == 6
+    assert "ready_report_text" in body and len(body["ready_report_text"]) >= 40
+    assert len(body["extracted_files"]) == 2
+    assert body["ocr_pages"] == 2
+    assert body["id"] >= 1
+
+
+def test_dedicated_clinical_case_labs_only_and_free_gating(env, monkeypatch):
+    # Free user must be blocked (403, pro_required=True)
+    env["db"].seed_user("free.doc@medref.test", "FreeDoctorPass123!", role="doctor", paid=0)
+    free_c = env["login"]("free.doc@medref.test", "FreeDoctorPass123!")
+    r_free = free_c.post("/api/clinical-case", data={"notes": "fever x2d", "style": "labs"})
+    assert r_free.status_code == 403
+    assert r_free.get_json()["pro_required"] is True
+
+    # Pro user submitting empty payload gets clean 400
+    doc_c = env["login"]("doctor.a@medref.test", "DoctorAPass123!")
+    r_empty = doc_c.post("/api/clinical-case", data={"notes": "   ", "style": "labs"})
+    assert r_empty.status_code == 400
+
+    # Pro user submitting labs-only (no history/exam notes) in style="labs" succeeds
+    monkeypatch.setattr(
+        medref,
+        "gemini_request",
+        lambda model, method, payload: {
+            "candidates": [{"content": {"parts": [{"text": json.dumps({"text": "TSH: 14.5 mIU/L (Ref 0.4-4.0) H, Free T4: 0.5 ng/dL (Ref 0.8-1.8) L"})}]}}]
+        },
+    )
+    monkeypatch.setattr(
+        medref,
+        "generate",
+        lambda prompt, payload, board=False: json.dumps({
+            "title": "Concise Thyroid Function Lab Report",
+            "problem_representation": "Primary hypothyroidism pattern (elevated TSH 14.5 mIU/L with low Free T4 0.5 ng/dL).",
+            "abnormal_table": [
+                {"test": "TSH", "value": "14.5 mIU/L", "reference": "0.4–4.0", "flag": "HIGH", "source": "tft.png", "interpretation": "Elevated TSH."},
+                {"test": "Free T4", "value": "0.5 ng/dL", "reference": "0.8–1.8", "flag": "LOW", "source": "tft.png", "interpretation": "Low Free T4 consistent with overt primary hypothyroidism."},
+            ],
+            "sections": [
+                {"key": "lab_interpretation", "heading": "Concise Lab Interpretation", "items": ["Findings are consistent with overt primary hypothyroidism."]}
+            ],
+            "ready_report_text": "",
+        }),
+    )
+    r_labs = doc_c.post(
+        "/api/clinical-case",
+        data={
+            "style": "labs",
+            "lang": "en",
+            "files": [(BytesIO(_distinct_png((215, 235, 225))), "tft.png")],
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_labs.status_code == 200, r_labs.get_json()
+    res = r_labs.get_json()
+    assert res["style"] == "labs"
+    assert len(res["abnormal_table"]) == 2
+    # Auto-built fallback ready_report_text when AI leaves it empty
+    assert "TSH: 14.5 mIU/L" in res["ready_report_text"]
+
+
+def test_presentation_multi_selected_references_and_editable_pptx_export(env, monkeypatch):
+    from pptx import Presentation
+
+    # Admin uploads a public textbook
+    admin_c = env["login"]("admin@medref.test", "AdminPassword123!")
+    pub_text = (
+        "Acute Decompensated Heart Failure Pathophysiology and Diagnosis: "
+        "Patients present with progressive dyspnea, orthopnea, elevated jugular venous pressure, "
+        "pulmonary crackles, and elevated BNP or NT-proBNP levels."
+    ).encode("utf-8")
+    r_pub = admin_c.post(
+        "/api/books",
+        data={
+            "title": "Davidson Heart Failure Chapter",
+            "scope": "public",
+            "file": (BytesIO(pub_text), "davidson_hf.txt"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_pub.status_code == 200, r_pub.get_json()
+    pub_id = r_pub.get_json()["book_id"]
+
+    # Doctor A uploads a private guideline
+    doc_a = env["login"]("doctor.a@medref.test", "DoctorAPass123!")
+    priv_a_text = (
+        "ESC Acute Heart Failure Pharmacologic Management: "
+        "Intravenous loop diuretics such as furosemide are first-line therapy for rapid decongestion, "
+        "and intravenous vasodilators are considered when systolic blood pressure exceeds 110 mmHg."
+    ).encode("utf-8")
+    r_priv_a = doc_a.post(
+        "/api/books",
+        data={
+            "title": "ESC HF Private Guideline",
+            "file": (BytesIO(priv_a_text), "esc_hf.txt"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_priv_a.status_code == 200, r_priv_a.get_json()
+    priv_a_id = r_priv_a.get_json()["book_id"]
+
+    # Doctor B uploads a private file that Doctor A must NEVER be allowed to select
+    doc_b = env["login"]("doctor.b@medref.test", "DoctorBPass123!")
+    r_priv_b = doc_b.post(
+        "/api/books",
+        data={
+            "title": "Doctor B Secret Notes",
+            "file": (BytesIO(b"Confidential heart failure notes belonging exclusively to doctor B."), "docb_secret.txt"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_priv_b.status_code == 200
+    priv_b_id = r_priv_b.get_json()["book_id"]
+
+    # Security check: Doctor A cannot pass Doctor B's private book ID in `books`
+    r_forbidden = doc_a.post(
+        "/api/ask",
+        json={"question": "Acute Heart Failure", "books": [pub_id, priv_b_id], "lang": "ar", "mode": "slides", "count": 10},
+    )
+    assert r_forbidden.status_code == 404
+
+    # Mock Gemini generate() to inspect retrieved passages from BOTH selected books and return structured slides
+    captured_sources = []
+
+    def fake_slides_generate(prompt, payload, board=False):
+        assert board is True
+        passages = json.loads(payload)["passages"]
+        captured_sources.extend(passages)
+        p_pub = next(p for p in passages if "davidson_hf.txt" in (p.get("file") or ""))
+        p_priv = next(p for p in passages if "esc_hf.txt" in (p.get("file") or ""))
+        return json.dumps(
+            {
+                "deck_title": "التعامل مع قصور القلب الحاد",
+                "subtitle": "عرض تعليمي مبني على المراجع الطبية المحددة",
+                "slides": [
+                    {
+                        "title": "الأعراض والعلامات والتشخيص",
+                        "bullets": [
+                            "ضيق التنفس التدريجي وضيق التنفس الاضطجاعي (Orthopnea)",
+                            "ارتفاع ضغط الوريد الوداجي (JVP) وخراخر رئوية",
+                            "ارتفاع مؤشرات BNP أو NT-proBNP للتأكيد التشخيصي",
+                        ],
+                        "speaker_notes": "ابدأ بتقييم الاحتقان السريري والارتواء قبل اختيار العلاج.",
+                        "source": p_pub["id"],
+                        "quote": "progressive dyspnea, orthopnea, elevated jugular venous pressure",
+                    },
+                    {
+                        "title": "العلاج الدوائي الأولي في الطوارئ",
+                        "bullets": [
+                            "مدرّات العروة الوريدية (Furosemide) خط أول لإزالة الاحتقان",
+                            "موسّعات الأوعية الوريدية عند تجاوز الضغط الانقباضي 110 ملم زئبق",
+                        ],
+                        "speaker_notes": "راقب إدرار البول وضغط الدم ووظائف الكلى باستمرار.",
+                        "source": p_priv["id"],
+                        "quote": "Intravenous loop diuretics such as furosemide are first-line therapy",
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(medref, "generate", fake_slides_generate)
+
+    r_slides = doc_a.post(
+        "/api/ask",
+        json={
+            "question": "Acute Heart Failure diagnosis and treatment",
+            "books": [pub_id, priv_a_id],
+            "lang": "ar",
+            "mode": "slides",
+            "count": 10,
+        },
+    )
+    assert r_slides.status_code == 200, r_slides.get_json()
+    res = r_slides.get_json()
+    assert res["mode"] == "slides"
+    assert res["grounded"] is True
+    assert res["deck_title"] == "التعامل مع قصور القلب الحاد"
+    assert len(res["slides"]) == 2
+    assert set(res["references_used"]) == {"Davidson Heart Failure Chapter", "ESC HF Private Guideline"}
+    assert res["id"] >= 1
+
+    # Export editable PowerPoint (.pptx) and inspect its slides with python-pptx
+    r_pptx = doc_a.get(f"/api/history/{res['id']}/pptx")
+    assert r_pptx.status_code == 200
+    assert "presentationml.presentation" in r_pptx.content_type
+    assert ".pptx" in (r_pptx.headers.get("Content-Disposition") or "")
+
+    prs = Presentation(BytesIO(r_pptx.data))
+    # 1 Cover + 2 Content slides + 1 References slide = 4 editable slides
+    assert len(prs.slides) == 4
+
+    cover_text = "\n".join(sh.text for sh in prs.slides[0].shapes if sh.has_text_frame)
+    assert "التعامل مع قصور القلب الحاد" in cover_text
+    assert "Davidson Heart Failure Chapter" in cover_text
+    assert "ESC HF Private Guideline" in cover_text
+
+    slide2_text = "\n".join(sh.text for sh in prs.slides[1].shapes if sh.has_text_frame)
+    assert "الأعراض والعلامات والتشخيص" in slide2_text
+    assert "ضيق التنفس التدريجي" in slide2_text
+    # Verify RTL XML attribute is set on Arabic editable paragraphs
+    assert 'rtl="1"' in prs.slides[1]._element.xml
+    # Verify Presenter Speaker Notes exist and are editable
+    notes2 = prs.slides[1].notes_slide.notes_text_frame.text
+    assert "ابدأ بتقييم الاحتقان السريري" in notes2
+    assert "progressive dyspnea" in notes2
+
+    refs_text = "\n".join(sh.text for sh in prs.slides[3].shapes if sh.has_text_frame)
+    assert "المراجع والمصادر الموثّقة" in refs_text
+    assert "davidson_hf.txt" in refs_text
+    assert "esc_hf.txt" in refs_text
+
+
 
