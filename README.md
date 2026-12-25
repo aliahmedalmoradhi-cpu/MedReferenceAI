@@ -1,6 +1,16 @@
-# MedReference AI — v0.7.0
+---
+title: MedReference AI
+emoji: 🩺
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 7860
+pinned: false
+---
 
-منصة بحث طبي موثّق مبنية بـ **Flask (Python)** و**PostgreSQL** و**Gemini API** مع دعم **Google Cloud Storage** والنشر على **Google Cloud Run**.
+# MedReference AI
+
+منصة بحث طبي موثّق مبنية بـ **Flask (Python)** و**PostgreSQL** و**Gemini API** مع دعم **Google Cloud Storage** والنشر على **Hugging Face Spaces** و**Google Cloud Run**.
 
 ## المزايا الرئيسية
 1. **دعم جميع أنواع الملفات + OCR عبر Gemini:**
