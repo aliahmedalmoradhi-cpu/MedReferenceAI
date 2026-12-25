@@ -896,4 +896,40 @@ def test_resilient_summary_json_recovery_grouped_poster_and_section_hub_ui(v1_en
         assert elem in html, f"Missing element: {elem}"
 
 
+def test_frontend_dom_integrity_cache_busting_and_admin_modals(v1_env):
+    import pathlib, re
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    app_txt = (root / "app.py").read_text(encoding="utf-8")
+    v1_txt = (root / "static" / "v1_features.js").read_text(encoding="utf-8")
+
+    # 1. Rendered home HTML must serve a dynamic cache-busting hash (not static ?v=1)
+    client = medref.app.test_client()
+    home_html = client.get("/").get_data(as_text=True)
+    assert '/static/v1_features.js?v=1"' not in home_html
+    assert re.search(r"/static/v1_features\.js\?v=[0-9a-f]{10}", home_html)
+    assert "MEDREFERENCE / 07" not in home_html
+    assert 'id="admQId"' in home_html
+    assert 'id="brandHome"' in home_html
+
+    # 2. Every $('id') referenced in static/v1_features.js and inline JS must exist in HTML or dynamic IDs
+    dom_ids = set(re.findall(r'\bid="([^"]+)"', home_html))
+    dyn_ids = set(re.findall(r'\.id\s*=\s*["\']([^"\']+)["\']', app_txt + "\n" + v1_txt))
+    all_ids = dom_ids | dyn_ids
+    inline_js = app_txt[app_txt.find("<script>"):app_txt.find("</script>")]
+    for src_name, src in (("static/v1_features.js", v1_txt), ("app.py", inline_js)):
+        missing = [
+            ref for ref in re.findall(r'\$\(["\']([^"\']+)["\']\)', src)
+            if ref not in all_ids
+        ]
+        assert not missing, f"Broken DOM ID references in {src_name}: {missing}"
+
+    # 3. Regression guards: no broken /download link or window.tab/window.quizAt
+    assert "/api/books/${b.id}/original" in v1_txt
+    assert "/api/books/${b.id}/download" not in v1_txt
+    assert "window.tab" not in v1_txt
+    assert "window.quizAt" not in v1_txt
+    assert "groupBooksByCollection" in inline_js.split("function renderSlideBooksList")[1][:1200]
+
+
 

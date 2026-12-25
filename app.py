@@ -2157,30 +2157,49 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
 .algo-arrow{text-align:center;color:#1e3a5f;font-size:18px;font-weight:900;line-height:1.1;margin:4px 0}
 .algo-branches{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;margin:6px 0}
 .algo-branch{border:2px solid #1e3a5f;border-radius:12px;padding:10px;background:#fff;font-size:12px;line-height:1.45}
-.algo-branch.warn{border-color:#dc2626;background:#fff5f5}
+.algo-branch.warn,.algo-branch.danger{border-color:#dc2626;background:#fff5f5}
 .algo-branch h4{margin:0 0 6px;font-size:12.5px;font-weight:900;color:#0f172a;display:flex;align-items:center;gap:6px}
-.algo-branch.warn h4{color:#b91c1c}
-.algo-branch ul,.algo-box ul{margin:0;padding-left:16px}
-.algo-branch li,.algo-box li{margin-bottom:4px}
+.algo-branch.warn h4,.algo-branch.danger h4{color:#b91c1c}
+.algo-branch ul,.algo-box ul,.algo-ok ul,.algo-dec-ok ul,.algo-fail ul,.algo-dec-fail ul,.algo-trans ul,.algo-transition ul,.algo-not-ind ul{margin:0;padding-left:16px}
+.algo-branch li,.algo-box li,.algo-ok li,.algo-dec-ok li,.algo-fail li,.algo-dec-fail li,.algo-trans li,.algo-transition li{margin-bottom:4px}
 .algo-safety{border:2px solid #15803d;border-radius:12px;padding:12px 14px;background:#f0fdf4;margin:6px 0}
-.algo-safety h3{margin:0 0 8px;text-align:center;font-size:14px;font-weight:900;color:#14532d}
+.algo-safety h3,.algo-safety h4{margin:0 0 8px;text-align:center;font-size:14px;font-weight:900;color:#14532d}
+.algo-safety ul{margin:0;padding-left:18px;columns:2;column-gap:20px;font-size:12px}
 .algo-safety-cols{display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:12px}
 .algo-row-2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:6px 0}
 .algo-row-3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:6px 0}
 .algo-box{border:2px solid #1e3a5f;border-radius:12px;padding:10px 12px;background:#f8fafc;font-size:12px;line-height:1.45}
 .algo-box h4{margin:0 0 6px;font-size:12.5px;font-weight:900;color:#0f172a}
 .algo-decision{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;margin:8px 0}
-.algo-ok{border:2px solid #15803d;border-radius:12px;padding:10px 12px;background:#f0fdf4;font-size:12px}
-.algo-ok h4{margin:0 0 5px;color:#15803d;font-size:12.5px}
-.algo-fail{border:2px solid #dc2626;border-radius:12px;padding:10px 12px;background:#fef2f2;font-size:12px}
-.algo-fail h4{margin:0 0 5px;color:#b91c1c;font-size:12.5px}
-.algo-diamond{padding:14px 16px;border:2px solid #0f172a;border-radius:14px;background:#fff;text-align:center;font-weight:900;font-size:12px;color:#0f172a;min-width:130px}
-.algo-trans{border:2px solid #1e3a5f;border-radius:12px;padding:10px 14px;background:#fff;margin-top:8px;font-size:12px}
-.algo-trans h4{margin:0 0 6px;text-align:center;font-size:12.5px;font-weight:900;color:#0f172a}
-@media (max-width:680px){.algo-safety-cols,.algo-row-2,.algo-row-3,.algo-decision{grid-template-columns:1fr}}
+.algo-ok,.algo-dec-ok{border:2px solid #15803d;border-radius:12px;padding:10px 12px;background:#f0fdf4;font-size:12px;color:#14532d}
+.algo-ok h4,.algo-dec-ok h4{margin:0 0 5px;color:#15803d;font-size:12.5px;font-weight:900}
+.algo-fail,.algo-dec-fail{border:2px solid #dc2626;border-radius:12px;padding:10px 12px;background:#fef2f2;font-size:12px;color:#7f1d1d}
+.algo-fail h4,.algo-dec-fail h4{margin:0 0 5px;color:#b91c1c;font-size:12.5px;font-weight:900}
+.algo-diamond{padding:14px 16px;border:2px solid #ca8a04;border-radius:14px;background:#fef9c3;text-align:center;font-weight:900;font-size:12px;color:#854d0e;min-width:130px}
+.algo-trans,.algo-transition{border:2px solid #1e3a5f;border-radius:12px;padding:10px 14px;background:#fff;margin-top:8px;font-size:12px;color:#0f172a}
+.algo-trans h4,.algo-transition h4{margin:0 0 6px;text-align:center;font-size:12.5px;font-weight:900;color:#0f172a}
+.brand{cursor:pointer}
+.hub-card{position:relative}
+.hub-card .lock-tag{position:absolute;top:10px;inset-inline-end:10px;font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b66}
+.dark .hub-card .lock-tag{background:#4b3714;color:#fde68a}
+.link-btn{display:inline-flex;align-items:center;justify-content:center;padding:6px 12px;min-height:34px;border-radius:10px;background:var(--bg);color:var(--ink);border:1px solid var(--line);font-size:12.5px;font-weight:700;text-decoration:none}
+.link-btn:hover{border-color:var(--accent);color:var(--accent)}
+#status:not(:empty){position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:90;max-width:min(520px,calc(100vw - 28px));width:max-content;padding:10px 16px;border-radius:14px;background:#0b354d;color:#fff;border:1px solid #79e0ce55;box-shadow:0 12px 32px #0b354d55;font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:10px;margin:0}
+body.has-bottom-nav #status:not(:empty){bottom:calc(74px + env(safe-area-inset-bottom,0px))}
+#status[data-busy="1"]::before{content:"";width:15px;height:15px;border-radius:50%;border:2.5px solid #79e0ce55;border-top-color:#79e0ce;animation:mraSpin .8s linear infinite;flex:0 0 auto}
+@keyframes mraSpin{to{transform:rotate(360deg)}}
+@media (max-width:679px){
+  #cover{padding:18px 20px!important;min-height:auto!important}
+  #cover svg{width:88px!important}
+  .home-5card:nth-child(5){grid-column:1/-1;aspect-ratio:auto;min-height:76px;flex-direction:row;justify-content:flex-start;text-align:start;padding:14px 18px;gap:14px}
+  .home-5card:nth-child(5) small{max-width:none}
+  #chatFab{width:46px;height:46px;padding:0;justify-content:center;border-radius:50%;font-size:19px}
+  #chatFab span{display:none}
+}
+@media (max-width:680px){.algo-safety-cols,.algo-row-2,.algo-row-3,.algo-decision{grid-template-columns:1fr}.algo-safety ul{columns:1}}
 </style></head>
 <body>
-<header><div class="brand"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
+<header><div class="brand" id="brandHome" role="button" tabindex="0" title="Home"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
 <main>
 <section id="auth" class="card auth-card">
 <h1 data-ar="مساعدك الطبي الموثّق" data-en="Your evidence-based medical assistant">مساعدك الطبي الموثّق</h1>
@@ -2221,7 +2240,7 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
 <div id="home">
 <div id="cover">
 <svg aria-hidden="true" viewBox="0 0 160 84" width="132"><path d="M0 45h30l10-13 10 13h12l12-36 14 66 12-30h14l10-9 9 9h27" stroke="#79e0ce" stroke-width="2.7" fill="none" stroke-linejoin="round"/></svg>
-<span class="eyebrow">MEDREFERENCE / 07</span>
+<span class="eyebrow" data-ar="منصة المراجع والذكاء الطبي الموثّق" data-en="EVIDENCE-BASED MEDICAL AI">منصة المراجع والذكاء الطبي الموثّق</span>
 <strong data-ar="مساحة البحث الطبي" data-en="Medical workspace"></strong>
 <p id="counts"></p></div>
 <div id="planBanner" class="plan-banner hidden"></div>
@@ -2601,6 +2620,7 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
 <div class="modal-card stack">
 <div class="row"><strong data-ar="تعديل وتصحيح السؤال (للأدمن فقط)" data-en="Edit Question (Admin Only)">تعديل وتصحيح السؤال (للأدمن فقط)</strong><span class="spacer"></span><button type="button" id="admQCloseBtn" class="secondary" style="padding:4px 10px;min-height:30px">✕</button></div>
 <form id="admQForm" class="stack">
+<input type="hidden" id="admQId">
 <div class="field"><label for="admQStem" data-ar="نص السؤال" data-en="Question stem"></label><textarea id="admQStem" rows="3" maxlength="6000" required></textarea></div>
 <div class="clinical-grid">
 <div class="field"><label for="admQCorrect" data-ar="الإجابة الصحيحة" data-en="Correct answer"></label><select id="admQCorrect"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option><option value="4">E</option><option value="5">F</option></select></div>
@@ -3221,7 +3241,7 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
       }
       return;
     }
-    if (!fromHistory && id !== mode && location.hash !== "#" + id)
+    if (!fromHistory && id !== "hub" && id !== mode && location.hash !== "#" + id)
       history.pushState(null, "", "#" + id);
     window.scrollTo(0, 0);
     $("filter").value = "";
@@ -3238,7 +3258,12 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
     render();
   }
   function route() {
-    const id = location.hash.slice(1);
+    const raw = location.hash.slice(1);
+    if (raw.startsWith("hub:")) {
+      const gid = raw.slice(4);
+      if (window.MedRefV1?.openGroupById?.(gid, true)) return;
+    }
+    const id = raw;
     const valid = id === "admin" ? !!meUser?.admin : tools.some((t) => t[0] === id);
     openTool(valid ? id : "home", true);
   }
@@ -3385,10 +3410,11 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
   function updateSlideRefCount() {
     const el = $("slideRefCount");
     if (!el) return;
-    const valid = books.filter((b) => selectedSlideBookIds.has(String(b.id))).length;
+    const groups = groupBooksByCollection(books);
+    const valid = groups.filter((g) => g.items.some((b) => selectedSlideBookIds.has(String(b.id)))).length;
     el.textContent = tr(
-      `محدد: ${valid} من ${books.length}`,
-      `Selected: ${valid} of ${books.length}`,
+      `محدد: ${valid} من ${groups.length}`,
+      `Selected: ${valid} of ${groups.length}`,
     );
   }
   function renderSlideBooksList() {
@@ -3398,12 +3424,16 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
     for (const id of Array.from(selectedSlideBookIds)) {
       if (!validIds.has(id)) selectedSlideBookIds.delete(id);
     }
-    if (selectedSlideBookIds.size === 0 && books.length === 1) {
-      selectedSlideBookIds.add(String(books[0].id));
+    const groups = [
+      ...groupBooksByCollection(books.filter((b) => b.scope === "private")),
+      ...groupBooksByCollection(books.filter((b) => b.scope !== "private")),
+    ];
+    if (selectedSlideBookIds.size === 0 && groups.length === 1) {
+      for (const b of groups[0].items) selectedSlideBookIds.add(String(b.id));
     }
     box.replaceChildren();
     $("slideGoRefs").classList.toggle("hidden", books.length > 0);
-    if (!books.length) {
+    if (!groups.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = tr(
@@ -3414,22 +3444,20 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
       updateSlideRefCount();
       return;
     }
-    const ordered = [
-      ...books.filter((b) => b.scope === "private"),
-      ...books.filter((b) => b.scope !== "private"),
-    ];
-    for (const b of ordered) {
-      const sid = String(b.id);
-      const isChecked = selectedSlideBookIds.has(sid);
+    for (const g of groups) {
+      const ids = g.items.map((b) => String(b.id));
+      const isChecked = ids.some((sid) => selectedSlideBookIds.has(sid));
       const row = document.createElement("label");
       row.className = "ref-check-item" + (isChecked ? " checked" : "");
       const cb = document.createElement("input");
       cb.type = "checkbox";
-      cb.value = sid;
+      cb.value = ids.join(",");
       cb.checked = isChecked;
       cb.onchange = () => {
-        if (cb.checked) selectedSlideBookIds.add(sid);
-        else selectedSlideBookIds.delete(sid);
+        for (const sid of ids) {
+          if (cb.checked) selectedSlideBookIds.add(sid);
+          else selectedSlideBookIds.delete(sid);
+        }
         row.classList.toggle("checked", cb.checked);
         updateSlideRefCount();
       };
@@ -3437,16 +3465,14 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
       meta.className = "ref-check-meta";
       const title = document.createElement("strong");
       const badge = document.createElement("span");
-      badge.className = "badge " + (b.scope === "private" ? "badge-private" : "badge-public");
-      badge.textContent = b.scope === "private" ? tr("خاص", "Private") : tr("عام", "Public");
-      title.append(badge, document.createTextNode(b.title));
+      badge.className = "badge " + (g.scope === "private" ? "badge-private" : "badge-public");
+      badge.textContent = g.scope === "private" ? tr("خاص", "Private") : tr("عام", "Public");
+      title.append(badge, document.createTextNode(g.name));
       const sub = document.createElement("small");
-      sub.textContent =
-        (b.file_type || "pdf").toUpperCase() +
-        " · " +
-        b.pages +
-        " " +
-        tr("صفحة/مقطع", "p./sec.");
+      const partsInfo = g.items.length > 1
+        ? tr(`${g.items.length} أجزاء · `, `${g.items.length} parts · `)
+        : "";
+      sub.textContent = partsInfo + g.totalPages + " " + tr("صفحة/مقطع", "p./sec.");
       meta.append(title, sub);
       row.append(cb, meta);
       box.append(row);
@@ -3464,8 +3490,8 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
   $("slideGoRefs").onclick = () => openTool("refs");
   function render() {
     applyPlanUi();
-    const privCount = books.filter((b) => b.scope === "private").length;
-    const pubCount = books.length - privCount;
+    const privCount = groupBooksByCollection(books.filter((b) => b.scope === "private")).length;
+    const pubCount = groupBooksByCollection(books.filter((b) => b.scope !== "private")).length;
     $("counts").textContent =
       tr("المكتبة الخاصة", "Private") +
       "  " +
@@ -4414,6 +4440,19 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
   $("afterUploadClinical").onclick = () => openTool("clinical");
   $("quickAdminUsers").onclick = () => openTool("admin");
 
+  $("brandHome").onclick = () => { if (meUser) openTool("home"); };
+  $("brandHome").onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && meUser) { e.preventDefault(); openTool("home"); } };
+
+  const statusEl = $("status");
+  if (statusEl && typeof MutationObserver !== "undefined") {
+    const busyRe = /جارٍ|يعمل|جاري|Working|Generating|Comparing|Building|Importing|Moving|Running|Preparing|Searching/i;
+    new MutationObserver(() => {
+      const txt = (statusEl.textContent || "").trim();
+      if (txt && busyRe.test(txt)) statusEl.setAttribute("data-busy", "1");
+      else statusEl.removeAttribute("data-busy");
+    }).observe(statusEl, { childList: true, characterData: true, subtree: true });
+  }
+
   window.MedRefApp = {
     $,
     api,
@@ -4424,12 +4463,15 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
     getUser: () => meUser,
     getMe: () => meUser,
     getMode: () => mode,
+    isToolLocked: (id) => Boolean(meUser && !meUser.is_pro && PRO_TOOLS.has(id)),
     openTool,
     loadBooks,
     loadUsers,
     loadBanks,
     tab,
     quizAt,
+    refreshCurrentQuiz: () => quizAt(pos),
+    getCurrentQuizId: () => qids[pos],
     setQids: (ids) => { qids = ids; },
     getCsrf: () => csrf,
   };
@@ -4476,9 +4518,21 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
 </body></html>"""
 
 
+def _static_asset_hash(rel_path: str) -> str:
+    try:
+        data = (Path(__file__).resolve().parent / rel_path).read_bytes()
+        return hashlib.sha256(data).hexdigest()[:10]
+    except OSError:
+        return "1"
+
+
+_V1_JS_VERSION = _static_asset_hash("static/v1_features.js")
+
+
 @app.get("/")
 def home():
-    return render_template_string(HTML)
+    html = HTML.replace("/static/v1_features.js?v=1", f"/static/v1_features.js?v={_V1_JS_VERSION}", 1)
+    return render_template_string(html)
 
 
 @app.get("/api/csrf-token")
