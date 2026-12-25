@@ -2556,7 +2556,7 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
 <div class="field">
 <label for="count" data-ar="الحد الأعلى للشرائح مع الغلاف والمراجع (5–40)" data-en="Maximum slides including cover &amp; references (5–40)">الحد الأعلى للشرائح مع الغلاف والمراجع (5–40)</label>
 <input id="count" type="number" min="5" max="40" value="12" required>
-<small class="muted" data-ar="سيتم إنشاء ملف PowerPoint (.pptx) احترافي وقابل للتعديل بالكامل (عناوين، نقاط، وملاحظات المُلقِي) وموثّق من المراجع المحددة فقط." data-en="Generates a fully editable PowerPoint (.pptx) with editable titles, bullets, and presenter notes grounded strictly in your selected references.">سيتم إنشاء ملف PowerPoint (.pptx) احترافي وقابل للتعديل بالكامل (عناوين، نقاط، وملاحظات المُلقِي) وموثّق من المراجع المحددة فقط.</small>
+<small class="muted" data-ar="سيتم إنشاء ملف PowerPoint (.pptx) احترافي وقابل للتعديل بالكامل (عناوين ونقاط ورسومات، مع شريحة مراجع ختامية) وموثّق من المراجع المحددة فقط." data-en="Generates a fully editable PowerPoint (.pptx) with editable titles, bullets, illustrations and a final references slide grounded strictly in your selected references.">سيتم إنشاء ملف PowerPoint (.pptx) احترافي وقابل للتعديل بالكامل (عناوين ونقاط ورسومات، مع شريحة مراجع ختامية) وموثّق من المراجع المحددة فقط.</small>
 </div>
 </div>
 <div class="field"><label for="question" data-ar="السؤال أو الموضوع" data-en="Question or topic">السؤال أو الموضوع</label><textarea id="question" required maxlength="6000" placeholder="e.g. Management of acute severe ulcerative colitis"></textarea></div>

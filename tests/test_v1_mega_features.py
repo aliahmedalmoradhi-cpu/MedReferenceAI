@@ -395,8 +395,8 @@ def test_illustrated_pptx_has_graphics_and_no_bottom_source_strip():
     slide2_texts = "\n".join(sh.text for sh in prs.slides[1].shapes if sh.has_text_frame)
     assert "المصدر:" not in slide2_texts
     assert 'rtl="1"' in prs.slides[1]._element.xml
-    # Citation lives cleanly inside Speaker Notes and Final References Slide
-    assert "Davidson · Page 412" in prs.slides[1].notes_slide.notes_text_frame.text
+    # No speaker notes at all; citation lives only on the Final References Slide
+    assert all(not s.has_notes_slide for s in prs.slides)
     refs_texts = "\n".join(sh.text for sh in prs.slides[2].shapes if sh.has_text_frame)
     assert "Davidson · Page 412" in refs_texts
 

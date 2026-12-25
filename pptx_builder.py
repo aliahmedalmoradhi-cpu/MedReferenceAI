@@ -420,17 +420,8 @@ def build_topic_presentation_pptx(result: dict, fallback_question: str = "") -> 
             p.space_after = Pt(14 if len(bullets) <= 4 else 10)
             _apply_dir(p, ar, align)
 
-        # Presenter Speaker Notes (keep full citation & verbatim quote neatly here, not cluttering the slide!)
-        citation = str(sl.get("citation") or "").strip()
-        notes_parts = []
-        if sl.get("speaker_notes"):
-            notes_parts.append(str(sl["speaker_notes"]).strip())
-        if sl.get("quote"):
-            notes_parts.append(("الاقتباس الموثّق:\n" if ar else "Verified Quote:\n") + str(sl["quote"]).strip())
-        if citation:
-            notes_parts.append(("المصدر: " if ar else "Reference: ") + citation)
-        if notes_parts:
-            slide.notes_slide.notes_text_frame.text = "\n\n".join(notes_parts)
+        # No speaker notes: per user preference, slides stay clean (no notes page with
+        # quotes/references). All citations are collected on the final References slide.
 
     # 3. Final References Summary Slide
     ref_slide = presentation.slides.add_slide(blank_layout)
