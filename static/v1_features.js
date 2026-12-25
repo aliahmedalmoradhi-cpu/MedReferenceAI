@@ -1660,6 +1660,14 @@
       card.type = "button";
       card.className = "hub-card";
       card.dataset.tone = group.id;
+      const locked = Boolean(A()?.isToolLocked?.(item.id));
+      if (locked) {
+        card.classList.add("locked");
+        const tag = document.createElement("span");
+        tag.className = "lock-tag";
+        tag.textContent = "🔒 PRO";
+        card.append(tag);
+      }
       const ic = document.createElement("span");
       ic.className = "h5-icon";
       ic.textContent = item.icon || group.icon;
@@ -1697,10 +1705,21 @@
     }
   }
 
-  function openNavGroup(group) {
+  function openNavGroup(group, fromHistory = false) {
     activeHubGroupId = group.id;
-    A().openTool("hub");
+    const targetHash = "#hub:" + group.id;
+    if (!fromHistory && location.hash !== targetHash) {
+      history.pushState(null, "", targetHash);
+    }
+    A().openTool("hub", true);
     renderSectionHub(group);
+  }
+
+  function openGroupById(gid, fromHistory = false) {
+    const g = NAV_GROUPS.find((x) => x.id === gid);
+    if (!g) return false;
+    openNavGroup(g, fromHistory);
+    return true;
   }
 
   function handleBack() {
@@ -1889,10 +1908,10 @@
           nm.textContent = `${b.title} (${b.pages || 0} p)`;
           const rowBtns = document.createElement("div");
           rowBtns.className = "doc-actions";
-          if (b.downloadable) {
+          if (b.can_download || b.downloadable) {
             const dl = document.createElement("a");
             dl.className = "link-btn";
-            dl.href = `/api/books/${b.id}/download`;
+            dl.href = `/api/books/${b.id}/original`;
             dl.textContent = tr("تحميل", "Download");
             rowBtns.append(dl);
           }
@@ -1952,56 +1971,76 @@
     const moveTab = $("moveBankTab");
     if (moveTab) {
       moveTab.onclick = A().run(async () => {
-        if (typeof window.tab === "function") window.tab("adminMoveBankPanel");
+        A().tab?.("adminMoveBankPanel");
         await loadMoveBankOptions();
       });
     }
     const moveForm = $("adminMoveBankForm");
     if (moveForm) {
       moveForm.onsubmit = A().run(async () => {
-        const bank = $("moveBankSelect").value;
+        const bank = $("moveBankSelect")?.value || "";
         if (!bank) throw Error(tr("اختر البنك المراد نقله.", "Select a bank to move."));
-        const target_category = $("moveBankTargetCat").value;
-        const exam_year = $("moveBankYear").value.trim();
-        const auto_classify = $("moveBankAutoSys").checked;
-        const msg = $("moveBankMsg");
-        msg.textContent = tr("جارٍ نقل البنك وتصنيف الأسئلة...", "Moving bank and classifying questions...");
-        const res = await A().api("/api/admin/exams/move-bank", "POST", {
-          bank,
-          target_category,
-          exam_year,
-          auto_classify,
-        });
-        msg.textContent = tr(
-          `✓ تم نقل ${res.moved} سؤال من «${res.bank}» إلى قسم ${res.target_category} بنجاح.`,
-          `✓ Moved ${res.moved} questions from "${res.bank}" to ${res.target_category}.`,
-        );
-        await loadExamCategory(target_category);
+        const target_category = $("moveTargetCat")?.value || "arab_board";
+        const exam_year = ($("moveExamYear")?.value || "").trim();
+        const auto_classify = Boolean($("moveAutoClassify")?.checked);
+        const msg = $("moveBankStatus");
+        const submitBtn = $("moveBankSubmitBtn");
+        if (submitBtn) submitBtn.disabled = true;
+        if (msg) msg.textContent = tr("جارٍ نقل البنك وتصنيف الأسئلة...", "Moving bank and classifying questions...");
+        $("status").textContent = tr("جارٍ نقل البنك وتصنيف الأسئلة...", "Moving bank and classifying questions...");
+        try {
+          const res = await A().api("/api/admin/exams/move-bank", "POST", {
+            bank,
+            target_category,
+            exam_year,
+            auto_classify,
+          });
+          const doneTxt = tr(
+            `✓ تم نقل ${res.moved} سؤال من «${res.bank}» إلى قسم ${res.target_category} بنجاح.`,
+            `✓ Moved ${res.moved} questions from "${res.bank}" to ${res.target_category}.`,
+          );
+          if (msg) msg.textContent = doneTxt;
+          $("status").textContent = doneTxt;
+          await loadExamCategory(target_category);
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
       });
     }
 
-    const closeBtn = $("admQClose");
-    if (closeBtn) closeBtn.onclick = () => $("adminEditQModal")?.classList.add("hidden");
+    const editModal = $("adminEditQModal");
+    const closeBtn = $("admQCloseBtn");
+    if (closeBtn) closeBtn.onclick = () => editModal?.classList.add("hidden");
+    if (editModal) {
+      editModal.addEventListener("click", (e) => {
+        if (e.target === editModal) editModal.classList.add("hidden");
+      });
+    }
+    const fbModal = $("feedbackModal");
+    if (fbModal) {
+      fbModal.addEventListener("click", (e) => {
+        if (e.target === fbModal) fbModal.classList.add("hidden");
+      });
+    }
 
     const qForm = $("admQForm");
     if (qForm) {
       qForm.onsubmit = A().run(async () => {
-        const qid = Number($("admQId").value);
+        const qid = Number($("admQId")?.value);
         if (!qid) return;
         const payload = {
-          stem: $("admQStem").value.trim(),
-          correct: Number($("admQCorrect").value),
-          exam_year: $("admQYear").value.trim(),
-          category: $("admQCat").value,
-          system_name: $("admQSys").value.trim(),
-          note: $("admQNote").value.trim(),
+          stem: ($("admQStem")?.value || "").trim(),
+          correct: Number($("admQCorrect")?.value ?? 0),
+          exam_year: ($("admQYear")?.value || "").trim(),
+          category: $("admQCat")?.value || "bank",
+          system_name: ($("admQSys")?.value || "").trim(),
+          note: ($("admQNote")?.value || "").trim(),
         };
         const updated = await A().api(`/api/admin/exams/item/${qid}`, "PATCH", payload);
-        $("adminEditQModal").classList.add("hidden");
+        editModal?.classList.add("hidden");
         $("status").textContent = tr("✓ تم حفظ تعديل السؤال والإجابة بنجاح.", "✓ Question & answer saved.");
-        // Update in-memory current quiz question if visible
-        if (typeof window.quizAt === "function" && window.currentQuizItemId === qid) {
-          window.quizAt(window.currentQuizIndex || 0);
+        if (A().getCurrentQuizId?.() === qid) {
+          await A().refreshCurrentQuiz?.();
         }
         return updated;
       });
@@ -2011,13 +2050,20 @@
   function openAdminEditQuestion(q) {
     const modal = $("adminEditQModal");
     if (!modal || !q) return;
-    $("admQId").value = q.id || "";
-    $("admQStem").value = q.stem || "";
-    $("admQCorrect").value = String(q.correct != null ? q.correct : 0);
-    $("admQYear").value = q.exam_year || "";
-    $("admQCat").value = q.category || "bank";
-    $("admQSys").value = q.system_name || "General";
-    $("admQNote").value = q.note || "";
+    if ($("admQId")) $("admQId").value = q.id || "";
+    if ($("admQStem")) $("admQStem").value = q.stem || "";
+    if ($("admQCorrect")) $("admQCorrect").value = String(q.correct != null && q.correct >= 0 ? q.correct : 0);
+    if ($("admQYear")) $("admQYear").value = q.exam_year || "";
+    if ($("admQCat")) $("admQCat").value = q.category || "bank";
+    const sysSel = $("admQSys");
+    if (sysSel) {
+      const targetSys = q.system_name || "General Internal Medicine";
+      if (!Array.from(sysSel.options).some((o) => o.value === targetSys)) {
+        sysSel.add(new Option(targetSys, targetSys));
+      }
+      sysSel.value = targetSys;
+    }
+    if ($("admQNote")) $("admQNote").value = q.note || "";
     modal.classList.remove("hidden");
   }
 
@@ -2577,10 +2623,15 @@
     attachSummaryPoster: attachEnhancedSummaryPoster,
     openQuestionFeedback,
     openAdminEditQuestion,
+    openGroupById,
     handleBack,
     onReady: () => {
       bootstrap();
-      render5TabHomeAndBottomNav("home");
+      if (location.hash.startsWith("#hub:")) {
+        openGroupById(location.hash.slice(5), true);
+      } else {
+        render5TabHomeAndBottomNav("home");
+      }
       renderConsensusAgents();
       renderGroupedLibrary();
       renderRefChecklist("compareRefList", "compare");

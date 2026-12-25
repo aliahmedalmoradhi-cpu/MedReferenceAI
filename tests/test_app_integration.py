@@ -1517,10 +1517,8 @@ def test_presentation_multi_selected_references_and_editable_pptx_export(env, mo
     assert "ضيق التنفس التدريجي" in slide2_text
     # Verify RTL XML attribute is set on Arabic editable paragraphs
     assert 'rtl="1"' in prs.slides[1]._element.xml
-    # Verify Presenter Speaker Notes exist and are editable
-    notes2 = prs.slides[1].notes_slide.notes_text_frame.text
-    assert "ابدأ بتقييم الاحتقان السريري" in notes2
-    assert "progressive dyspnea" in notes2
+    # No speaker notes pages (user preference: clean slides without notes)
+    assert all(not s.has_notes_slide for s in prs.slides)
 
     refs_text = "\n".join(sh.text for sh in prs.slides[3].shapes if sh.has_text_frame)
     assert "المراجع والمصادر الموثّقة" in refs_text
