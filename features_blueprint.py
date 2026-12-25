@@ -1359,5 +1359,215 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
             result["id"] = cur.fetchone()["id"]
         return jsonify(result)
 
+    # ------------------------------------------------------------------
+    # 10. Admin Exclusive: Group Reference Parts, Move Exam Banks, Edit Questions
+    # ------------------------------------------------------------------
+    @bp.patch("/api/admin/books/collection")
+    @require_auth(admin=True)
+    def admin_group_books_collection(user_row):
+        data = request.get_json(silent=True) or {}
+        book_ids = [int(str(x).strip()) for x in (data.get("book_ids") or []) if str(x).strip().isdecimal()]
+        col_name = str(data.get("collection_name") or "").strip()[:120]
+        if not book_ids or not col_name:
+            return jsonify(error="اختر ملفاً واحداً على الأقل واكتب اسم المرجع الموحّد / Select book(s) and enter a collection name"), 400
+        with db_fn() as conn:
+            updated = 0
+            for bid in dict.fromkeys(book_ids):
+                res = conn.execute(
+                    "UPDATE books SET collection_name=%s WHERE id=%s",
+                    (col_name, bid),
+                )
+                updated += int(getattr(res, "rowcount", 1) or 0)
+        return jsonify(ok=True, collection_name=col_name, updated=updated)
+
+    @bp.post("/api/admin/exams/move-bank")
+    @require_auth(admin=True)
+    def admin_move_exam_bank(user_row):
+        data = request.get_json(silent=True) or {}
+        bank_name = str(data.get("bank") or "").strip()
+        target_cat = str(data.get("target_category") or "").strip().lower()
+        year_raw = str(data.get("exam_year") or "").strip()
+        exam_year = int(year_raw) if year_raw.isdecimal() and 1990 <= int(year_raw) <= 2100 else None
+        auto_classify = bool(data.get("auto_classify", True))
+        explicit_sys = normalize_system_name(data.get("system_name")) if data.get("system_name") and str(data.get("system_name")).lower() != "auto" else ""
+
+        if not bank_name or target_cat not in VALID_EXAM_CATEGORIES:
+            return jsonify(error="اختر البنك والتصنيف الهدف بشكل صحيح / Select bank and valid target category"), 400
+
+        moved = 0
+        by_system: dict[str, int] = {}
+        with db_fn() as conn:
+            rows = conn.execute(
+                "SELECT id,stem,choices,note,system_name,subject FROM bank_items WHERE bank=%s",
+                (bank_name,),
+            ).fetchall()
+            if not rows:
+                return jsonify(error="لم يُعثر على أسئلة في هذا البنك / Bank not found"), 404
+            for r in rows:
+                if explicit_sys:
+                    sys_name = explicit_sys
+                elif auto_classify:
+                    opts = r.get("choices") or []
+                    opts_txt = " ".join(str(o) for o in opts) if isinstance(opts, list) else ""
+                    sys_name = classify_medical_system(
+                        f"{r.get('stem') or ''} {opts_txt} {r.get('note') or ''}",
+                        hint=str(r.get("system_name") or r.get("subject") or ""),
+                    )
+                else:
+                    sys_name = str(r.get("system_name") or r.get("subject") or "General Internal Medicine")
+                conn.execute(
+                    "UPDATE bank_items SET category=%s, exam_year=COALESCE(%s, exam_year), system_name=%s, subject=%s WHERE id=%s",
+                    (target_cat, exam_year, sys_name, sys_name, r["id"]),
+                )
+                moved += 1
+                by_system[sys_name] = by_system.get(sys_name, 0) + 1
+        return jsonify(ok=True, bank=bank_name, target_category=target_cat, exam_year=exam_year, moved=moved, by_system=by_system)
+
+    @bp.patch("/api/admin/exams/item/<int:item>")
+    @require_auth(admin=True)
+    def admin_edit_exam_item(user_row, item: int):
+        data = request.get_json(silent=True) or {}
+        with db_fn() as conn:
+            row = conn.execute("SELECT * FROM bank_items WHERE id=%s", (item,)).fetchone()
+            if not row:
+                abort(404)
+            stem = str(data.get("stem") if data.get("stem") is not None else row["stem"]).strip()[:6000]
+            choices = data.get("choices") if isinstance(data.get("choices"), list) and len(data.get("choices")) >= 2 else row["choices"]
+            choices = [str(c).strip()[:3000] for c in choices if str(c).strip()][:8]
+            correct = row["correct"]
+            if data.get("correct") is not None:
+                correct = _parse_answer_letter(data.get("correct"), len(choices))
+            note = str(data.get("note") if data.get("note") is not None else (row.get("note") or "")).strip()[:12000]
+            sys_name = normalize_system_name(data.get("system_name")) if data.get("system_name") else (row.get("system_name") or row.get("subject") or "")
+            cat = str(data.get("category") or row.get("category") or "bank").strip().lower()
+            if cat not in VALID_EXAM_CATEGORIES:
+                cat = row.get("category") or "bank"
+            year_raw = str(data.get("exam_year") if data.get("exam_year") is not None else (row.get("exam_year") or "")).strip()
+            exam_year = int(year_raw) if year_raw.isdecimal() and 1990 <= int(year_raw) <= 2100 else None
+            conn.execute(
+                "UPDATE bank_items SET stem=%s, choices=%s, correct=%s, note=%s, system_name=%s, subject=%s, category=%s, exam_year=%s WHERE id=%s",
+                (stem, Jsonb(choices), correct, note, sys_name, sys_name, cat, exam_year, item),
+            )
+        return jsonify(ok=True, id=item, correct=correct, system_name=sys_name, category=cat, exam_year=exam_year)
+
+    # ------------------------------------------------------------------
+    # 11. Clinical Algorithm Flowchart Poster API (Matches Reference Infographic)
+    # ------------------------------------------------------------------
+    @bp.post("/api/summary-poster")
+    @require_auth(pro=True)
+    def generate_algorithm_poster(user_row):
+        data = request.get_json(silent=True) or {}
+        topic = str(data.get("topic") or "").strip()
+        raw_books = data.get("books")
+        lang = "ar" if str(data.get("lang") or "en").lower() == "ar" else "en"
+        if not topic or len(topic) > 500:
+            return jsonify(error="أدخل موضوع البوستر / Enter a poster topic"), 400
+        if not isinstance(raw_books, list) or not raw_books:
+            return jsonify(error="اختر مرجعاً واحداً على الأقل / Select at least one reference"), 400
+
+        book_ids = [int(str(x).strip()) for x in raw_books[:60] if str(x).strip().isdecimal()]
+        if not book_ids:
+            return jsonify(error="Invalid reference selection"), 400
+
+        with db_fn() as conn:
+            target_books = []
+            for bid in dict.fromkeys(book_ids):
+                bk = get_accessible_book_fn(conn, user_row, bid)
+                if not bk:
+                    return jsonify(error="المرجع غير موجود / Reference not found"), 404
+                target_books.append(bk)
+
+            day = date.today().isoformat()
+            quota = plan_limits_fn(user_row)["daily_quota"]
+            if not conn.execute(
+                "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
+                "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
+                (user_row["id"], day, quota),
+            ).fetchone():
+                return jsonify(error="تم الوصول إلى الحد اليومي / Daily limit reached"), 429
+
+            hits = []
+            for bk in target_books:
+                hits.extend(retrieve_fn(conn, bk, topic, "summary", board=True, bounds=None, allow_short_fallback=True)[:10])
+            hits = hits[:24]
+
+        if not hits:
+            return jsonify(error="لم يُعثر على مقاطع مطابقة لهذا الموضوع في المرجع المحدد / No matching passages found"), 404
+
+        passages = [
+            {"id": i + 1, "reference": h["title"], "section": h.get("section_label") or f"Page {h['page']}", "text": h["body"]}
+            for i, h in enumerate(hits)
+        ]
+        language = "English (crisp medical algorithm style)" if lang == "en" else "Arabic (with standard English drug names, doses, and scores)"
+        prompt = f"""Design a structured CLINICAL ALGORITHM FLOWCHART POSTER in {language} strictly grounded in the supplied reference passages.
+Every drug dose, threshold, contraindication, and monitoring parameter MUST come from the passages (never invent unsupported numbers).
+Keep every bullet ultra-concise (max 10-14 words) so the flowchart looks clean, balanced, and publication-grade.
+
+Return ONLY valid JSON matching this exact flowchart schema:
+{{
+  "title": "Bold Clinical Algorithm Title (e.g., Acute Heart Failure Management Algorithm)",
+  "not_indicated": {{
+    "heading": "CONTRAINDICATIONS / NOT INDICATED",
+    "items": ["Concise exclusion or red-flag contraindication (max 4 items)"]
+  }},
+  "entry_step": "Step 1 Banner (e.g., Identify Clinical Phenotype & Severity)",
+  "branches": [
+    {{
+      "number": "1",
+      "title": "Short Condition / Phenotype Title",
+      "icon": "lungs|heart|kidney|virus|warning|blood|pill",
+      "is_warning": false,
+      "bullets": ["Criteria or threshold", "First-line dose & duration", "Taper / escalation note"]
+    }}
+  ],
+  "safety_gate": {{
+    "heading": "MANDATORY SAFETY GATE: PRE-TREATMENT CHECKLIST",
+    "left_title": "REVIEW BEFORE INITIATION",
+    "left_items": ["Check 1", "Check 2", "Check 3"],
+    "right_title": "KEY INTERACTIONS & CAUTIONS",
+    "right_items": ["Interaction / caution 1", "Interaction / caution 2"]
+  }},
+  "initiations": [
+    {{
+      "title": "PRIMARY PROTOCOL / DRUG A",
+      "icon": "syringe|pill",
+      "bullets": ["Exact dose & route", "Duration", "Key adjustment"]
+    }},
+    {{
+      "title": "ALTERNATIVE / ADJUNCT PROTOCOL B",
+      "icon": "pill|syringe",
+      "bullets": ["Exact dose & route", "Duration", "Key adjustment"]
+    }}
+  ],
+  "surveillance": [
+    {{"title": "MONITORING DOMAIN 1", "icon": "glucose|lab|shield", "bullets": ["Target / frequency", "Action threshold"]}},
+    {{"title": "MONITORING DOMAIN 2", "icon": "lab|glucose|shield", "bullets": ["Electrolytes / organ function", "Watch for complications"]}},
+    {{"title": "MONITORING DOMAIN 3", "icon": "shield|lab|glucose", "bullets": ["Infection / safety check", "De-escalation rule"]}}
+  ],
+  "response_decision": {{
+    "diamond": "CLINICAL RESPONSE ASSESSMENT",
+    "improving_title": "CLINICAL IMPROVEMENT (SUCCESS)",
+    "improving_bullets": ["Continue / taper therapy", "Maintain surveillance"],
+    "failing_title": "CLINICAL FAILURE (RE-EVALUATE)",
+    "failing_bullets": ["Reassess diagnosis & complications", "Escalate / specialist consult"]
+  }},
+  "transition": {{
+    "heading": "TRANSITION TO ORAL / DISCHARGE FOLLOW-UP",
+    "rows": [
+      {{"from": "IV / Inpatient Regimen", "to": "Oral step-down dose & follow-up duration"}}
+    ]
+  }}
+}}
+Provide 3 to 5 branches (set is_warning=true if a branch is an absolute contraindication)."""
+
+        raw = generate_fn(prompt, json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False), board=True)
+        poster = _extract_json_obj(raw)
+        if not poster.get("branches"):
+            return jsonify(error="تعذّر بناء الخوارزمية من المقاطع المسترجعة. حاول توضيح الموضوع. / Could not build algorithm poster."), 422
+
+        poster["lang"] = lang
+        poster["references_used"] = list(dict.fromkeys(b["title"] for b in target_books))[:5]
+        return jsonify(ok=True, poster=poster)
+
     app.register_blueprint(bp)
     return bp

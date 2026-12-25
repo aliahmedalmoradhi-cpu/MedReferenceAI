@@ -557,42 +557,70 @@
   }
 
   // =========================================================================
-  // 4. Shared Multi-Reference Checklist Helper (Compare, MCQ, OSCE)
+  // 4. Shared Multi-Reference Grouping & Checklist Helper
   // =========================================================================
+  function groupBooks(books) {
+    const map = new Map();
+    for (const b of books || []) {
+      const col = (b.collection_name || b.title || "").trim() || b.title || "Reference";
+      const key = `${b.scope || "public"}||${col}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          scope: b.scope || "public",
+          name: col,
+          books: [],
+          ids: [],
+          totalPages: 0,
+        });
+      }
+      const g = map.get(key);
+      g.books.push(b);
+      g.ids.push(String(b.id));
+      g.totalPages += Number(b.pages || 0);
+    }
+    return Array.from(map.values());
+  }
+
   const pickerSets = { compare: new Set(), consensus: new Set(), mcq: new Set(), osce: new Set() };
   function renderRefChecklist(containerId, key) {
     const box = $(containerId);
     if (!box) return;
     const books = A()?.getBooks?.() || [];
+    const groups = groupBooks(books);
     const set = pickerSets[key];
     const valid = new Set(books.map((b) => String(b.id)));
     for (const id of Array.from(set)) if (!valid.has(id)) set.delete(id);
-    if (set.size === 0 && books.length === 1) set.add(String(books[0].id));
+    if (set.size === 0 && groups.length === 1) {
+      for (const id of groups[0].ids) set.add(id);
+    }
     box.replaceChildren();
-    if (!books.length) {
+    if (!groups.length) {
       const e = document.createElement("div");
       e.className = "empty";
-      e.textContent = tr("لا توجد مراجع بعد. ارفع مراجعك من «المراجع والكتب».", "No references yet. Upload books first.");
+      e.textContent = tr("لا توجد مراجع بعد. ارفع مراجعك من «المكتبة والمراجع».", "No references yet. Upload books first.");
       box.append(e);
       return;
     }
-    for (const b of books) {
-      const sid = String(b.id);
-      const checked = set.has(sid);
+    for (const g of groups) {
+      const checked = g.ids.some((id) => set.has(id));
       const row = document.createElement("label");
       row.className = "ref-check-item" + (checked ? " checked" : "");
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = checked;
       cb.onchange = () => {
-        if (cb.checked) set.add(sid);
-        else set.delete(sid);
+        for (const id of g.ids) {
+          if (cb.checked) set.add(id);
+          else set.delete(id);
+        }
         row.classList.toggle("checked", cb.checked);
       };
       const meta = document.createElement("span");
       meta.className = "ref-check-meta";
       const st = document.createElement("strong");
-      st.textContent = (b.scope === "private" ? "[خاص] " : "[عام] ") + b.title;
+      const partsTag = g.books.length > 1 ? ` (${g.books.length} ${tr("أجزاء", "parts")})` : "";
+      st.textContent = (g.scope === "private" ? "[خاص] " : "[عام] ") + g.name + partsTag;
       meta.append(st);
       row.append(cb, meta);
       box.append(row);
@@ -1511,6 +1539,879 @@
   }
 
   // =========================================================================
+  // 12. 5-Tab Home Grid + Fixed 5-Tab Bottom Nav + Section Sub-Nav
+  // =========================================================================
+  const NAV_GROUPS = [
+    {
+      id: "ai",
+      icon: "🔬",
+      ar: "البحث والذكاء",
+      en: "AI & Search",
+      descAr: "البحث الموثّق، الملخصات والبوستر الخوارزمي، إجماع الوكلاء، مقارنة المراجع، والعرض التقديمي",
+      descEn: "Grounded search, summaries & algorithm posters, multi-agent consensus, reference diff, slides",
+      defaultMode: "ask",
+      modes: [
+        { id: "ask", ar: "بحث موثّق", en: "Ask" },
+        { id: "summary", ar: "ملخص + بوستر", en: "Summary & Poster" },
+        { id: "consensus", ar: "إجماع الوكلاء", en: "Consensus" },
+        { id: "compare", ar: "مقارنة المراجع", en: "Compare" },
+        { id: "slides", ar: "عرض تقديمي PPTX", en: "Slides PPTX" },
+      ],
+    },
+    {
+      id: "clinical",
+      icon: "🩺",
+      ar: "الحالات والفحوصات",
+      en: "Clinical & Labs",
+      descAr: "رفع الفحوصات والصور، تنظيم الهستوري والاكزمنيشن للميتنج، وتقارير طبية + 8 حاسبات سريرية",
+      descEn: "Upload labs/imaging, organize History & Exam for meetings, medical reports + 8 clinical calculators",
+      defaultMode: "clinical",
+      modes: [
+        { id: "clinical", ar: "الحالة والفحوصات", en: "Case & Labs" },
+        { id: "calculators", ar: "الحاسبات السريرية", en: "Calculators" },
+      ],
+    },
+    {
+      id: "boards",
+      icon: "🎯",
+      ar: "النماذج والبورد",
+      en: "Boards & Exams",
+      descAr: "البورد العربي واليمني (سنوات وأجهزة)، بنوك الأسئلة، مولّد MCQ مع Anki، واختبار OSCE",
+      descEn: "Arab & Yemeni Board (Years & Systems), question banks, MCQ + Anki generator, OSCE examiner",
+      defaultMode: "banks",
+      modes: [
+        { id: "banks", ar: "البورد والبنوك", en: "Boards & Banks" },
+        { id: "mcq", ar: "مولّد MCQ", en: "MCQ Generator" },
+        { id: "osce", ar: "ممتحن OSCE", en: "OSCE Examiner" },
+      ],
+    },
+    {
+      id: "library",
+      icon: "📚",
+      ar: "المكتبة والمراجع",
+      en: "Library & Refs",
+      descAr: "استعراض المراجع المجمّعة (هاريسون، دافيدسون...)، رفع كتبك الخاصة، المحفوظات، والتحقق من النص",
+      descEn: "Browse grouped references (Harrison, Davidson...), upload books, saved items, text verification",
+      defaultMode: "refs",
+      modes: [
+        { id: "refs", ar: "المراجع والكتب", en: "References" },
+        { id: "library", ar: "المحفوظات", en: "Saved" },
+        { id: "verify", ar: "تحقق من معلومة", en: "Verify" },
+      ],
+    },
+    {
+      id: "account",
+      icon: "⚙️",
+      ar: "حسابي / الإدارة",
+      en: "Account / Admin",
+      descAr: "إدارة الحساب والباقة، طلب تفعيل Pro، الدعم المباشر، ولوحة تحكم الأدمن",
+      descEn: "Account & plan, Pro activation, support chat, and Admin dashboard",
+      defaultMode: "admin",
+      modes: [
+        { id: "admin", ar: "لوحة الإدارة", en: "Admin Panel" },
+      ],
+    },
+  ];
+
+  function findGroupForMode(mode) {
+    if (!mode || mode === "home") return null;
+    for (const g of NAV_GROUPS) {
+      if (g.modes.some((m) => m.id === mode)) return g;
+    }
+    return null;
+  }
+
+  function openNavGroup(group) {
+    const me = A()?.getMe?.();
+    if (group.id === "account") {
+      if (me?.is_admin) {
+        A().openTool("admin");
+      } else {
+        A().openTool("home");
+        const target = $("planBanner") && !$("planBanner").classList.contains("hidden") ? $("planBanner") : $("account");
+        target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      }
+      return;
+    }
+    A().openTool(group.defaultMode);
+  }
+
+  function render5TabHomeAndBottomNav(activeMode) {
+    const me = A()?.getMe?.();
+    const activeGroup = findGroupForMode(activeMode);
+
+    // 1. Render Home 5-Card Grid
+    const grid = $("home5Grid");
+    if (grid) {
+      grid.replaceChildren();
+      for (const g of NAV_GROUPS) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "home-5card";
+        card.dataset.group = g.id;
+        const ic = document.createElement("span");
+        ic.className = "h5-icon";
+        ic.textContent = g.icon;
+        const title = document.createElement("strong");
+        title.textContent = g.id === "account"
+          ? (me?.is_admin ? tr("لوحة الإدارة والحسابات", "Admin & Accounts") : tr("حسابي والباقة", "My Account & Plan"))
+          : tr(g.ar, g.en);
+        const desc = document.createElement("small");
+        desc.textContent = tr(g.descAr, g.descEn);
+        card.append(ic, title, desc);
+        card.onclick = () => openNavGroup(g);
+        grid.append(card);
+      }
+    }
+
+    // 2. Render Fixed Bottom Navigation Bar (5 tabs)
+    const bnav = $("bottomNav");
+    if (bnav) {
+      bnav.replaceChildren();
+      for (const g of NAV_GROUPS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "bnav-btn" + (activeGroup?.id === g.id ? " active" : "");
+        btn.dataset.group = g.id;
+        const ic = document.createElement("span");
+        ic.className = "bnav-ic";
+        ic.textContent = g.icon;
+        const lbl = document.createElement("span");
+        lbl.textContent = g.id === "account"
+          ? (me?.is_admin ? tr("الإدارة", "Admin") : tr("حسابي", "Account"))
+          : tr(g.ar, g.en);
+        btn.append(ic, lbl);
+        btn.onclick = () => openNavGroup(g);
+        bnav.append(btn);
+      }
+    }
+
+    // 3. Render Section Sub-Nav pills when inside a group with >1 sub-tool
+    const subNav = $("sectionSubNav");
+    if (subNav) {
+      subNav.replaceChildren();
+      if (activeGroup && activeGroup.modes.length > 1) {
+        subNav.classList.remove("hidden");
+        for (const m of activeGroup.modes) {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "subnav-pill" + (activeMode === m.id ? " active" : "");
+          pill.textContent = tr(m.ar, m.en);
+          pill.onclick = () => A().openTool(m.id);
+          subNav.append(pill);
+        }
+      } else {
+        subNav.classList.add("hidden");
+      }
+    }
+  }
+
+  // =========================================================================
+  // 13. Organized Grouped Reference Library (#refs) & Admin Collection Manager
+  // =========================================================================
+  function renderGroupedScope(boxId, groups, scope) {
+    const box = $(boxId);
+    if (!box) return;
+    const me = A()?.getMe?.();
+    const isAdmin = !!me?.is_admin;
+    box.replaceChildren();
+    if (!groups.length) {
+      const e = document.createElement("div");
+      e.className = "empty";
+      e.textContent = scope === "private"
+        ? tr("لا توجد مراجع خاصة بعد. ارفع ملف PDF أو JSON من الأعلى.", "No private references yet.")
+        : tr("لا توجد مراجع عامة متاحة بعد.", "No public references yet.");
+      box.append(e);
+      return;
+    }
+    for (const g of groups) {
+      const card = document.createElement("div");
+      card.className = "col-card";
+
+      const head = document.createElement("div");
+      head.className = "col-head";
+      const left = document.createElement("div");
+      const title = document.createElement("strong");
+      title.style.fontSize = "15px";
+      title.textContent = "📘 " + g.name;
+      const meta = document.createElement("div");
+      meta.className = "col-meta";
+      meta.textContent = g.books.length > 1
+        ? tr(`${g.books.length} أجزاء مجمّعة · ${g.totalPages} صفحة`, `${g.books.length} grouped parts · ${g.totalPages} pages`)
+        : tr(`${g.totalPages} صفحة · مرجع موثّق`, `${g.totalPages} pages · Verified reference`);
+      left.append(title, meta);
+
+      const actions = document.createElement("div");
+      actions.className = "doc-actions";
+
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.textContent = tr("🔍 ابحث في هذا المرجع", "🔍 Search This Reference");
+      useBtn.onclick = () => {
+        const sel = $("books");
+        if (sel) {
+          const val = `col:${g.scope}:${g.name}`;
+          if (Array.from(sel.options).some((o) => o.value === val)) sel.value = val;
+        }
+        A().openTool("ask");
+      };
+      actions.append(useBtn);
+
+      if (isAdmin) {
+        const renBtn = document.createElement("button");
+        renBtn.type = "button";
+        renBtn.className = "secondary";
+        renBtn.textContent = tr("✏️ اسم المجموعة", "✏️ Rename Group");
+        renBtn.onclick = A().run(async () => {
+          const nextName = window.prompt(tr("أدخل الاسم الموحّد لهذا المرجع (مثلاً: Harrison's Principles of Internal Medicine):", "Enter unified collection name:"), g.name);
+          if (!nextName || !nextName.trim()) return;
+          await A().api("/api/admin/books/collection", "PATCH", {
+            book_ids: g.books.map((b) => b.id),
+            collection_name: nextName.trim(),
+          });
+          await A().loadBooks?.();
+        });
+        actions.append(renBtn);
+      }
+
+      head.append(left, actions);
+      card.append(head);
+
+      // Admin or Private Owner can expand parts to download/delete individual files
+      if (isAdmin || scope === "private") {
+        const det = document.createElement("details");
+        det.className = "col-parts";
+        const sum = document.createElement("summary");
+        sum.textContent = g.books.length > 1
+          ? tr(`عرض وإدارة الأجزاء (${g.books.length})`, `View & manage parts (${g.books.length})`)
+          : tr("خيارات الملف (تحميل / حذف)", "File actions (Download / Delete)");
+        det.append(sum);
+        for (const b of g.books) {
+          const row = document.createElement("div");
+          row.className = "col-part-row";
+          const nm = document.createElement("span");
+          nm.textContent = `${b.title} (${b.pages || 0} p)`;
+          const rowBtns = document.createElement("div");
+          rowBtns.className = "doc-actions";
+          if (b.downloadable) {
+            const dl = document.createElement("a");
+            dl.className = "link-btn";
+            dl.href = `/api/books/${b.id}/download`;
+            dl.textContent = tr("تحميل", "Download");
+            rowBtns.append(dl);
+          }
+          if (b.can_delete) {
+            const del = document.createElement("button");
+            del.type = "button";
+            del.className = "secondary";
+            del.textContent = tr("حذف", "Delete");
+            del.onclick = A().run(async () => {
+              if (!window.confirm(tr(`حذف «${b.title}»؟`, `Delete "${b.title}"?`))) return;
+              await A().api(`/api/books/${b.id}`, "DELETE");
+              await A().loadBooks?.();
+            });
+            rowBtns.append(del);
+          }
+          row.append(nm, rowBtns);
+          det.append(row);
+        }
+        card.append(det);
+      }
+      box.append(card);
+    }
+  }
+
+  function renderGroupedLibrary() {
+    const books = A()?.getBooks?.() || [];
+    const priv = groupBooks(books.filter((b) => b.scope === "private"));
+    const pub = groupBooks(books.filter((b) => b.scope !== "private"));
+    renderGroupedScope("privateDocs", priv, "private");
+    renderGroupedScope("publicDocs", pub, "public");
+  }
+
+  // =========================================================================
+  // 14. Admin Bank Mover & Direct Admin Question Editor
+  // =========================================================================
+  async function loadMoveBankOptions() {
+    const sel = $("moveBankSelect");
+    if (!sel) return;
+    const banks = await A().api("/api/banks");
+    sel.replaceChildren();
+    if (!banks.length) {
+      const o = document.createElement("option");
+      o.value = "";
+      o.textContent = tr("لا توجد بنوك حالياً", "No banks available");
+      sel.append(o);
+      return;
+    }
+    for (const b of banks) {
+      const o = document.createElement("option");
+      o.value = b.name;
+      o.textContent = `${b.name} (${b.total} ${tr("سؤال", "Q")})`;
+      sel.append(o);
+    }
+  }
+
+  function initAdminBankMoverAndQEditor() {
+    const moveTab = $("moveBankTab");
+    if (moveTab) {
+      moveTab.onclick = A().run(async () => {
+        if (typeof window.tab === "function") window.tab("adminMoveBankPanel");
+        await loadMoveBankOptions();
+      });
+    }
+    const moveForm = $("adminMoveBankForm");
+    if (moveForm) {
+      moveForm.onsubmit = A().run(async () => {
+        const bank = $("moveBankSelect").value;
+        if (!bank) throw Error(tr("اختر البنك المراد نقله.", "Select a bank to move."));
+        const target_category = $("moveBankTargetCat").value;
+        const exam_year = $("moveBankYear").value.trim();
+        const auto_classify = $("moveBankAutoSys").checked;
+        const msg = $("moveBankMsg");
+        msg.textContent = tr("جارٍ نقل البنك وتصنيف الأسئلة...", "Moving bank and classifying questions...");
+        const res = await A().api("/api/admin/exams/move-bank", "POST", {
+          bank,
+          target_category,
+          exam_year,
+          auto_classify,
+        });
+        msg.textContent = tr(
+          `✓ تم نقل ${res.moved} سؤال من «${res.bank}» إلى قسم ${res.target_category} بنجاح.`,
+          `✓ Moved ${res.moved} questions from "${res.bank}" to ${res.target_category}.`,
+        );
+        await loadExamCategory(target_category);
+      });
+    }
+
+    const closeBtn = $("admQClose");
+    if (closeBtn) closeBtn.onclick = () => $("adminEditQModal")?.classList.add("hidden");
+
+    const qForm = $("admQForm");
+    if (qForm) {
+      qForm.onsubmit = A().run(async () => {
+        const qid = Number($("admQId").value);
+        if (!qid) return;
+        const payload = {
+          stem: $("admQStem").value.trim(),
+          correct: Number($("admQCorrect").value),
+          exam_year: $("admQYear").value.trim(),
+          category: $("admQCat").value,
+          system_name: $("admQSys").value.trim(),
+          note: $("admQNote").value.trim(),
+        };
+        const updated = await A().api(`/api/admin/exams/item/${qid}`, "PATCH", payload);
+        $("adminEditQModal").classList.add("hidden");
+        $("status").textContent = tr("✓ تم حفظ تعديل السؤال والإجابة بنجاح.", "✓ Question & answer saved.");
+        // Update in-memory current quiz question if visible
+        if (typeof window.quizAt === "function" && window.currentQuizItemId === qid) {
+          window.quizAt(window.currentQuizIndex || 0);
+        }
+        return updated;
+      });
+    }
+  }
+
+  function openAdminEditQuestion(q) {
+    const modal = $("adminEditQModal");
+    if (!modal || !q) return;
+    $("admQId").value = q.id || "";
+    $("admQStem").value = q.stem || "";
+    $("admQCorrect").value = String(q.correct != null ? q.correct : 0);
+    $("admQYear").value = q.exam_year || "";
+    $("admQCat").value = q.category || "bank";
+    $("admQSys").value = q.system_name || "General";
+    $("admQNote").value = q.note || "";
+    modal.classList.remove("hidden");
+  }
+
+  // =========================================================================
+  // 15. Clinical Algorithm Flowchart Poster (Modeled on ICU Algorithm Style)
+  // =========================================================================
+  function downloadAlgorithmPosterPng(data) {
+    const W = 1800;
+    const pad = 44;
+    const font = '"Segoe UI","Arial","Noto Sans Arabic",sans-serif';
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+
+    // Pre-calculate height cleanly
+    const branches = (data.branches || []).slice(0, 5);
+    const colCount = Math.max(1, branches.length);
+    const gap = 18;
+    const colW = (W - pad * 2 - gap * (colCount - 1)) / colCount;
+    const branchH = 260;
+    const safetyH = 145;
+    const initH = 165;
+    const survH = 155;
+    const decH = 175;
+    const transH = 120;
+    const H = 190 + 82 + branchH + 46 + safetyH + 46 + initH + 46 + survH + 46 + decH + 46 + transH + 64;
+
+    canvas.width = W;
+    canvas.height = H;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, W, H);
+
+    // Helper: draw rounded rect
+    const box = (x, y, w, h, fill, stroke, lw = 2.2, r = 12) => {
+      ctx.save();
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    };
+    const arrowDown = (cx, y1, y2, color = "#64748b") => {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, y1);
+      ctx.lineTo(cx, y2 - 8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - 7, y2 - 10);
+      ctx.lineTo(cx + 7, y2 - 10);
+      ctx.lineTo(cx, y2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    // 1. Header: Title left + Red-Pink NOT INDICATED callout right
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#0f172a";
+    ctx.font = `800 38px ${font}`;
+    ctx.fillText(String(data.title || "Clinical Management Algorithm").slice(0, 56), pad, 66);
+    ctx.fillStyle = "#475569";
+    ctx.font = `600 19px ${font}`;
+    ctx.fillText(String(data.subtitle || data.reference || "MedReference AI Clinical Flowchart").slice(0, 90), pad, 102);
+
+    if (data.not_indicated?.items?.length) {
+      const niW = 470;
+      const niX = W - pad - niW;
+      box(niX, 26, niW, 118, "#fff1f2", "#e11d48", 2.4, 12);
+      ctx.fillStyle = "#be123c";
+      ctx.font = `800 17px ${font}`;
+      ctx.fillText("⛔ " + String(data.not_indicated.title || "NOT INDICATED").slice(0, 44), niX + 16, 54);
+      ctx.fillStyle = "#881337";
+      ctx.font = `600 15px ${font}`;
+      data.not_indicated.items.slice(0, 3).forEach((it, i) => {
+        ctx.fillText("• " + String(it).slice(0, 56), niX + 16, 80 + i * 22);
+      });
+    }
+
+    // 2. Green Entry Banner
+    let y = 166;
+    const entryW = 740;
+    const entryX = (W - entryW) / 2;
+    box(entryX, y, entryW, 66, "#ecfdf5", "#059669", 2.5, 12);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#065f46";
+    ctx.font = `800 22px ${font}`;
+    ctx.fillText(String(data.entry_step || "1. Evaluate Clinical Presentation").slice(0, 64), W / 2, y + 41);
+    arrowDown(W / 2, y + 66, y + 98);
+
+    // 3. Branch Columns
+    y += 100;
+    branches.forEach((br, idx) => {
+      const bx = pad + idx * (colW + gap);
+      const isDanger = br.kind === "contraindicated";
+      box(bx, y, colW, branchH, isDanger ? "#fff1f2" : "#f8fafc", isDanger ? "#e11d48" : "#cbd5e1", isDanger ? 2.6 : 2, 12);
+      ctx.textAlign = "left";
+      ctx.fillStyle = isDanger ? "#be123c" : "#0f172a";
+      ctx.font = `800 18px ${font}`;
+      const headLines = wrapCanvasLines(ctx, br.title || "", colW - 28).slice(0, 2);
+      headLines.forEach((ln, li) => ctx.fillText(ln, bx + 14, y + 30 + li * 22));
+      ctx.fillStyle = "#334155";
+      ctx.font = `500 15px ${font}`;
+      let ly = y + 84;
+      for (const pt of (br.points || []).slice(0, 4)) {
+        const ls = wrapCanvasLines(ctx, "• " + pt, colW - 28).slice(0, 2);
+        for (const l of ls) {
+          if (ly < y + branchH - 14) ctx.fillText(l, bx + 14, ly);
+          ly += 21;
+        }
+        ly += 4;
+      }
+    });
+    arrowDown(W / 2, y + branchH, y + branchH + 42);
+
+    // 4. Full-Width Green Safety Gate
+    y += branchH + 44;
+    box(pad, y, W - pad * 2, safetyH, "#ecfdf5", "#059669", 2.5, 12);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#065f46";
+    ctx.font = `800 21px ${font}`;
+    ctx.fillText("🛡️ " + String(data.safety_gate?.title || "PRE-TREATMENT SAFETY GATE"), pad + 20, y + 36);
+    const gateItems = (data.safety_gate?.items || []).slice(0, 6);
+    const half = Math.ceil(gateItems.length / 2);
+    ctx.fillStyle = "#064e3b";
+    ctx.font = `600 16px ${font}`;
+    gateItems.forEach((it, i) => {
+      const col = i < half ? 0 : 1;
+      const row = i < half ? i : i - half;
+      ctx.fillText("✓ " + String(it).slice(0, 74), pad + 24 + col * ((W - pad * 2) / 2), y + 72 + row * 28);
+    });
+    arrowDown(W / 2, y + safetyH, y + safetyH + 42);
+
+    // 5. Initiation 2-Col Row
+    y += safetyH + 44;
+    const inits = (data.initiations || []).slice(0, 2);
+    const initW = (W - pad * 2 - gap) / 2;
+    inits.forEach((ini, i) => {
+      const ix = pad + i * (initW + gap);
+      box(ix, y, initW, initH, "#f0f9ff", "#0284c7", 2.2, 12);
+      ctx.fillStyle = "#0369a1";
+      ctx.font = `800 19px ${font}`;
+      ctx.fillText(String(ini.title || "").slice(0, 60), ix + 18, y + 34);
+      ctx.fillStyle = "#1e293b";
+      ctx.font = `500 16px ${font}`;
+      (ini.points || []).slice(0, 4).forEach((p, pi) => {
+        ctx.fillText("• " + String(p).slice(0, 82), ix + 18, y + 66 + pi * 25);
+      });
+    });
+    arrowDown(W / 2, y + initH, y + initH + 42);
+
+    // 6. Daily Surveillance 3-Col Row
+    y += initH + 44;
+    const survs = (data.surveillance || []).slice(0, 3);
+    const survW = (W - pad * 2 - gap * 2) / 3;
+    survs.forEach((sv, i) => {
+      const sx = pad + i * (survW + gap);
+      box(sx, y, survW, survH, "#f8fafc", "#94a3b8", 2, 12);
+      ctx.fillStyle = "#0f172a";
+      ctx.font = `800 18px ${font}`;
+      ctx.fillText(String(sv.title || "").slice(0, 42), sx + 16, y + 32);
+      ctx.fillStyle = "#334155";
+      ctx.font = `500 15px ${font}`;
+      (sv.points || []).slice(0, 4).forEach((p, pi) => {
+        ctx.fillText("• " + String(p).slice(0, 56), sx + 16, y + 62 + pi * 23);
+      });
+    });
+    arrowDown(W / 2, y + survH, y + survH + 42);
+
+    // 7. Response Decision (Green Left | Diamond Center | Red Right)
+    y += survH + 44;
+    const sideW = (W - pad * 2 - 260) / 2;
+    const rd = data.response_decision || {};
+    box(pad, y, sideW, decH, "#ecfdf5", "#16a34a", 2.4, 12);
+    ctx.fillStyle = "#15803d";
+    ctx.font = `800 19px ${font}`;
+    ctx.fillText("✓ " + String(rd.improving_title || "IMPROVING").slice(0, 46), pad + 18, y + 34);
+    ctx.fillStyle = "#14532d";
+    ctx.font = `500 16px ${font}`;
+    (rd.improving_points || []).slice(0, 4).forEach((p, pi) => {
+      ctx.fillText("• " + String(p).slice(0, 62), pad + 18, y + 66 + pi * 26);
+    });
+
+    // Center diamond badge
+    const dcx = W / 2;
+    const dcy = y + decH / 2;
+    ctx.save();
+    ctx.fillStyle = "#fef9c3";
+    ctx.strokeStyle = "#ca8a04";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(dcx, dcy - 68);
+    ctx.lineTo(dcx + 110, dcy);
+    ctx.lineTo(dcx, dcy + 68);
+    ctx.lineTo(dcx - 110, dcy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#854d0e";
+    ctx.font = `800 16px ${font}`;
+    ctx.textAlign = "center";
+    const dLines = wrapCanvasLines(ctx, rd.question || "Clinical Response?", 150).slice(0, 2);
+    dLines.forEach((ln, li) => ctx.fillText(ln, dcx, dcy - 4 + li * 20));
+    ctx.restore();
+
+    const rx = W - pad - sideW;
+    box(rx, y, sideW, decH, "#fff1f2", "#e11d48", 2.4, 12);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#be123c";
+    ctx.font = `800 19px ${font}`;
+    ctx.fillText("⚠ " + String(rd.failing_title || "FAILING / DETERIORATING").slice(0, 46), rx + 18, y + 34);
+    ctx.fillStyle = "#881337";
+    ctx.font = `500 16px ${font}`;
+    (rd.failing_points || []).slice(0, 4).forEach((p, pi) => {
+      ctx.fillText("• " + String(p).slice(0, 62), rx + 18, y + 66 + pi * 26);
+    });
+    arrowDown(W / 2, y + decH, y + decH + 42);
+
+    // 8. Bottom Transition Box
+    y += decH + 44;
+    box(pad, y, W - pad * 2, transH, "#f8fafc", "#0f172a", 2.4, 12);
+    ctx.fillStyle = "#0f172a";
+    ctx.font = `800 19px ${font}`;
+    ctx.fillText("🔄 " + String(data.transition?.title || "TRANSITION, TAPER & DISCHARGE"), pad + 20, y + 34);
+    ctx.fillStyle = "#334155";
+    ctx.font = `600 16px ${font}`;
+    (data.transition?.points || []).slice(0, 3).forEach((p, pi) => {
+      ctx.fillText("• " + String(p).slice(0, 140), pad + 20, y + 64 + pi * 24);
+    });
+
+    // Footer
+    ctx.fillStyle = "#64748b";
+    ctx.font = `600 15px ${font}`;
+    ctx.textAlign = "center";
+    ctx.fillText("MedReference AI · Structured Clinical Algorithm Poster · Grounded in " + String(data.reference || "Selected Reference"), W / 2, H - 22);
+
+    const a = document.createElement("a");
+    a.download = "MedReferenceAI-Clinical-Algorithm-Poster.png";
+    a.href = canvas.toDataURL("image/png");
+    a.click();
+  }
+
+  function renderAlgorithmPoster(container, data) {
+    const root = document.createElement("div");
+    root.className = "algo-poster";
+    root.dir = "ltr";
+
+    const top = document.createElement("div");
+    top.className = "algo-top";
+    const tLeft = document.createElement("div");
+    const h2 = document.createElement("h2");
+    h2.textContent = data.title || "Clinical Management Algorithm";
+    const sub = document.createElement("p");
+    sub.className = "small";
+    sub.textContent = (data.subtitle || "") + (data.reference ? ` · Source: ${data.reference}` : "");
+    tLeft.append(h2, sub);
+
+    const dlBtn = document.createElement("button");
+    dlBtn.type = "button";
+    dlBtn.textContent = tr("⬇ تحميل البوستر الخوارزمي (.png)", "⬇ Download Algorithm Poster (.png)");
+    dlBtn.onclick = () => downloadAlgorithmPosterPng(data);
+    tLeft.append(dlBtn);
+    top.append(tLeft);
+
+    if (data.not_indicated?.items?.length) {
+      const ni = document.createElement("div");
+      ni.className = "algo-not-ind";
+      const nih = document.createElement("strong");
+      nih.textContent = "⛔ " + (data.not_indicated.title || "NOT INDICATED");
+      const ul = document.createElement("ul");
+      for (const it of data.not_indicated.items) {
+        const li = document.createElement("li");
+        li.textContent = it;
+        ul.append(li);
+      }
+      ni.append(nih, ul);
+      top.append(ni);
+    }
+    root.append(top);
+
+    const entry = document.createElement("div");
+    entry.className = "algo-entry";
+    entry.textContent = data.entry_step || "Evaluate Clinical Presentation";
+    root.append(entry);
+
+    const mkArrow = () => Object.assign(document.createElement("div"), { className: "algo-arrow", textContent: "↓" });
+    root.append(mkArrow());
+
+    // Branches
+    const brGrid = document.createElement("div");
+    brGrid.className = "algo-branches";
+    for (const br of data.branches || []) {
+      const col = document.createElement("div");
+      col.className = "algo-branch" + (br.kind === "contraindicated" ? " danger" : "");
+      const h4 = document.createElement("h4");
+      h4.textContent = br.title;
+      const ul = document.createElement("ul");
+      for (const p of br.points || []) {
+        const li = document.createElement("li");
+        li.textContent = p;
+        ul.append(li);
+      }
+      col.append(h4, ul);
+      brGrid.append(col);
+    }
+    root.append(brGrid, mkArrow());
+
+    // Safety Gate
+    if (data.safety_gate?.items?.length) {
+      const sg = document.createElement("div");
+      sg.className = "algo-safety";
+      const sgh = document.createElement("h4");
+      sgh.textContent = "🛡️ " + (data.safety_gate.title || "PRE-TREATMENT SAFETY GATE");
+      const ul = document.createElement("ul");
+      for (const it of data.safety_gate.items) {
+        const li = document.createElement("li");
+        li.textContent = it;
+        ul.append(li);
+      }
+      sg.append(sgh, ul);
+      root.append(sg, mkArrow());
+    }
+
+    // Initiations
+    if (data.initiations?.length) {
+      const r2 = document.createElement("div");
+      r2.className = "algo-row-2";
+      for (const ini of data.initiations) {
+        const box = document.createElement("div");
+        box.className = "algo-box";
+        const h4 = document.createElement("h4");
+        h4.textContent = ini.title;
+        const ul = document.createElement("ul");
+        for (const p of ini.points || []) {
+          const li = document.createElement("li");
+          li.textContent = p;
+          ul.append(li);
+        }
+        box.append(h4, ul);
+        r2.append(box);
+      }
+      root.append(r2, mkArrow());
+    }
+
+    // Surveillance
+    if (data.surveillance?.length) {
+      const r3 = document.createElement("div");
+      r3.className = "algo-row-3";
+      for (const sv of data.surveillance) {
+        const box = document.createElement("div");
+        box.className = "algo-box";
+        const h4 = document.createElement("h4");
+        h4.textContent = sv.title;
+        const ul = document.createElement("ul");
+        for (const p of sv.points || []) {
+          const li = document.createElement("li");
+          li.textContent = p;
+          ul.append(li);
+        }
+        box.append(h4, ul);
+        r3.append(box);
+      }
+      root.append(r3, mkArrow());
+    }
+
+    // Decision Row
+    if (data.response_decision) {
+      const dec = document.createElement("div");
+      dec.className = "algo-decision";
+      const left = document.createElement("div");
+      left.className = "algo-dec-ok";
+      const lh4 = document.createElement("h4");
+      lh4.textContent = "✓ " + (data.response_decision.improving_title || "IMPROVING");
+      const lul = document.createElement("ul");
+      for (const p of data.response_decision.improving_points || []) {
+        const li = document.createElement("li");
+        li.textContent = p;
+        lul.append(li);
+      }
+      left.append(lh4, lul);
+
+      const mid = document.createElement("div");
+      mid.className = "algo-diamond";
+      mid.textContent = data.response_decision.question || "Clinical Response?";
+
+      const right = document.createElement("div");
+      right.className = "algo-dec-fail";
+      const rh4 = document.createElement("h4");
+      rh4.textContent = "⚠ " + (data.response_decision.failing_title || "FAILING");
+      const rul = document.createElement("ul");
+      for (const p of data.response_decision.failing_points || []) {
+        const li = document.createElement("li");
+        li.textContent = p;
+        rul.append(li);
+      }
+      right.append(rh4, rul);
+      dec.append(left, mid, right);
+      root.append(dec, mkArrow());
+    }
+
+    // Transition
+    if (data.transition?.points?.length) {
+      const trBox = document.createElement("div");
+      trBox.className = "algo-transition";
+      const th4 = document.createElement("h4");
+      th4.textContent = "🔄 " + (data.transition.title || "TRANSITION & DISCHARGE");
+      const ul = document.createElement("ul");
+      for (const p of data.transition.points) {
+        const li = document.createElement("li");
+        li.textContent = p;
+        ul.append(li);
+      }
+      trBox.append(th4, ul);
+      root.append(trBox);
+    }
+
+    container.replaceChildren(root);
+  }
+
+  // Enhance attachSummaryPoster to also include a 1-click button for the Clinical Algorithm Flowchart Poster
+  const _origAttachSummaryPoster = attachSummaryPoster;
+  function attachEnhancedSummaryPoster(container, question, result) {
+    _origAttachSummaryPoster(container, question, result);
+    const algoWrap = document.createElement("div");
+    algoWrap.style.marginTop = "14px";
+    const bar = document.createElement("div");
+    bar.className = "after-upload-bar";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = tr("🧬 توليد بوستر خوارزمي احترافي (Clinical Algorithm Poster)", "🧬 Generate Clinical Algorithm Flowchart Poster");
+    const slot = document.createElement("div");
+    slot.style.marginTop = "12px";
+    btn.onclick = A().run(async () => {
+      btn.disabled = true;
+      $("status").textContent = tr("جارٍ تصميم البوستر الخوارزمي السريري بدقة عالية...", "Building Clinical Algorithm Flowchart Poster...");
+      try {
+        const bookVal = $("books")?.value || "all";
+        const res = await A().api("/api/summary-poster", "POST", {
+          book: bookVal,
+          topic: question || result?.reference || "Clinical Management Algorithm",
+          lang: "en",
+        });
+        const rawP = res.poster || res;
+        const normP = {
+          title: rawP.title || question,
+          subtitle: rawP.subtitle || "",
+          reference: (rawP.references_used || []).join(" · ") || result?.reference || "",
+          not_indicated: rawP.not_indicated || (rawP.not_indicated_items ? { title: "NOT INDICATED", items: rawP.not_indicated_items } : null),
+          entry_step: rawP.entry_step || rawP.entry_banner || "1. Evaluate Clinical Presentation",
+          branches: (rawP.branches || []).map((b) => ({
+            title: b.title || b.heading || "",
+            kind: b.is_warning || b.kind === "contraindicated" ? "contraindicated" : "indicated",
+            points: b.points || b.bullets || [],
+          })),
+          safety_gate: rawP.safety_gate ? {
+            title: rawP.safety_gate.title || rawP.safety_gate.heading || "PRE-TREATMENT SAFETY GATE",
+            items: rawP.safety_gate.items || rawP.safety_gate.checks || [],
+          } : null,
+          initiations: (rawP.initiations || []).map((x) => ({ title: x.title || "", points: x.points || x.bullets || [] })),
+          surveillance: (rawP.surveillance || []).map((x) => ({ title: x.title || "", points: x.points || x.bullets || [] })),
+          response_decision: rawP.response_decision ? {
+            question: rawP.response_decision.question || rawP.response_decision.diamond || "Clinical Response?",
+            improving_title: rawP.response_decision.improving_title || "IMPROVING",
+            improving_points: rawP.response_decision.improving_points || rawP.response_decision.improving_bullets || [],
+            failing_title: rawP.response_decision.failing_title || "FAILING",
+            failing_points: rawP.response_decision.failing_points || rawP.response_decision.failing_bullets || [],
+          } : null,
+          transition: rawP.transition ? {
+            title: rawP.transition.title || rawP.transition.heading || "TRANSITION & DISCHARGE",
+            points: rawP.transition.points || (rawP.transition.rows || []).map((r) => `${r.from} → ${r.to}`),
+          } : null,
+        };
+        renderAlgorithmPoster(slot, normP);
+        slot.scrollIntoView({ behavior: "smooth", block: "start" });
+        $("status").textContent = "";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    bar.append(btn);
+    algoWrap.append(bar, slot);
+    container.append(algoWrap);
+  }
+
+  // =========================================================================
   // Bootstrap & Hooks
   // =========================================================================
   let initialized = false;
@@ -1525,21 +2426,26 @@
     initExamsAndFeedback();
     initAdminTabs();
     initSupportChat();
+    initAdminBankMoverAndQEditor();
     renderCalculators();
   }
 
   window.MedRefV1 = {
-    attachSummaryPoster,
+    attachSummaryPoster: attachEnhancedSummaryPoster,
     openQuestionFeedback,
+    openAdminEditQuestion,
     onReady: () => {
       bootstrap();
+      render5TabHomeAndBottomNav("home");
       renderConsensusAgents();
+      renderGroupedLibrary();
       renderRefChecklist("compareRefList", "compare");
       renderRefChecklist("consensusRefList", "consensus");
       renderRefChecklist("mcqRefList", "mcq");
       renderRefChecklist("osceRefList", "osce");
     },
     onBooksLoaded: () => {
+      renderGroupedLibrary();
       renderRefChecklist("compareRefList", "compare");
       renderRefChecklist("consensusRefList", "consensus");
       renderRefChecklist("mcqRefList", "mcq");
@@ -1547,6 +2453,8 @@
     },
     onModeChange: (m) => {
       bootstrap();
+      render5TabHomeAndBottomNav(m);
+      if (m === "refs") renderGroupedLibrary();
       if (m === "compare") renderRefChecklist("compareRefList", "compare");
       if (m === "consensus") {
         renderConsensusAgents();

@@ -255,6 +255,43 @@ class ExtendedInMemoryDB(InMemoryDB):
         if q_low == "select count(*) as n from support_messages where sender_role='user' and is_read=0":
             return FakeResult([{"n": sum(1 for m in self.support_messages if m["sender_role"] == "user" and not m["is_read"])}])
 
+        # Book collection grouping (PATCH /api/admin/books/collection)
+        if q_low.startswith("update books set collection_name=%s where id=%s"):
+            col_name, bid = params
+            n = 0
+            for b in self.books:
+                if b["id"] == bid:
+                    b["collection_name"] = col_name
+                    n += 1
+            res = FakeResult()
+            res.rowcount = n
+            return res
+
+        # Admin bank mover (POST /api/admin/exams/move-bank)
+        if q_low.startswith("select id,stem,choices,note,system_name,subject from bank_items where bank=%s"):
+            (bank_name,) = params
+            rows = [dict(r) for r in self.bank_items if r["bank"] == bank_name]
+            return FakeResult(rows)
+
+        if q_low.startswith("update bank_items set category=%s, exam_year=coalesce(%s, exam_year), system_name=%s, subject=%s where id=%s"):
+            cat, yr, sys_n, subj, qid = params
+            for r in self.bank_items:
+                if r["id"] == qid:
+                    r.update(category=cat, exam_year=(yr if yr is not None else r.get("exam_year")), system_name=sys_n, subject=subj)
+            return FakeResult()
+
+        # Admin direct question edit (PATCH /api/admin/exams/item/<id>)
+        if q_low == "select * from bank_items where id=%s":
+            (qid,) = params
+            return FakeResult([dict(r) for r in self.bank_items if r["id"] == qid])
+
+        if q_low.startswith("update bank_items set stem=%s, choices=%s, correct=%s, note=%s, system_name=%s, subject=%s, category=%s, exam_year=%s where id=%s"):
+            stem, choices, correct, note, sys_n, subj, cat, yr, qid = params
+            for r in self.bank_items:
+                if r["id"] == qid:
+                    r.update(stem=stem, choices=(choices.obj if hasattr(choices, "obj") else choices), correct=correct, note=note, system_name=sys_n, subject=subj, category=cat, exam_year=yr)
+            return FakeResult()
+
         # Analytics helpers
         if q_low == "select id,email,admin,paid,role from users":
             return FakeResult([dict(u) for u in self.users])
@@ -671,4 +708,126 @@ def test_multi_agent_consensus_summary_ltr_and_providers(v1_env, monkeypatch):
     assert len(res["sections"][0]["subheadings"]) == 2
     assert len(res["consensus_points"]) == 1
     assert len(res["second_opinion_notes"]) == 1
+
+
+def test_grouped_collections_admin_bank_mover_question_editor_and_5tab_ui(v1_env, monkeypatch):
+    # 1. infer_collection_name automatically unifies Harrison (22 parts) & Davidson (2 chapters)
+    assert medref.infer_collection_name("Harrison 21st Part 1", "harrison_part01.pdf") == "Harrison's Principles of Internal Medicine"
+    assert medref.infer_collection_name("Harrison Part 22", "harrison_22.pdf") == "Harrison's Principles of Internal Medicine"
+    assert medref.infer_collection_name("Davidson Ch 1 Cardiology", "davidson_ch1.pdf") == "Davidson's Principles and Practice of Medicine"
+    assert medref.infer_collection_name("Davidson Ch 2 Nephrology", "davidson_ch2.pdf") == "Davidson's Principles and Practice of Medicine"
+
+    admin = v1_env["login"]("admin@medref.test", "AdminPassword123!")
+    doc = v1_env["login"]("pro.doc@medref.test", "ProDoctorPass123!")
+
+    # 2. Upload 2 parts of Harrison and verify collection_name grouping + ask across collection
+    b1 = admin.post("/api/books", data={"title": "Harrison Part 1", "scope": "public", "file": (BytesIO(b"Acute pericarditis presents with pleuritic chest pain relieved by leaning forward."), "harrison_p1.txt")}, content_type="multipart/form-data").get_json()["book_id"]
+    b2 = admin.post("/api/books", data={"title": "Harrison Part 2", "scope": "public", "file": (BytesIO(b"Colchicine plus NSAID is first-line therapy for acute pericarditis."), "harrison_p2.txt")}, content_type="multipart/form-data").get_json()["book_id"]
+    books = doc.get("/api/books").get_json()
+    harr_books = [b for b in books if b["id"] in (b1, b2)]
+    assert len(harr_books) == 2
+    assert all(b["collection_name"] == "Harrison's Principles of Internal Medicine" for b in harr_books)
+
+    # Admin can rename/group books explicitly; non-admin gets 403
+    assert doc.patch("/api/admin/books/collection", json={"book_ids": [b1, b2], "collection_name": "Harrison 21e"}).status_code == 403
+    r_col = admin.patch("/api/admin/books/collection", json={"book_ids": [b1, b2], "collection_name": "Harrison 21e"})
+    assert r_col.status_code == 200
+    assert r_col.get_json()["updated"] == 2
+
+    # Ask using col:public:Harrison 21e searches across both parts
+    monkeypatch.setattr(medref, "generate", lambda p, pl, board=False: json.dumps({
+        "answer": "Colchicine plus NSAID is first-line therapy for acute pericarditis.",
+        "points": ["Colchicine plus NSAID is first-line therapy for acute pericarditis."],
+        "citations": [{"source": 1, "quote": "Colchicine plus NSAID is first-line therapy for acute pericarditis."}],
+    }))
+    r_ask = doc.post("/api/ask", json={"book": "col:public:Harrison 21e", "question": "First line therapy for acute pericarditis?", "mode": "ask", "lang": "en"})
+    assert r_ask.status_code == 200, r_ask.get_json()
+
+    # 3. Admin Bank Mover: import bank into 'bank', then move to 'arab_board' with auto-system classification
+    items_json = json.dumps([
+        {"stem": "A 65yo man with STEMI and elevated troponin", "choices": ["PCI", "Oral antibiotics", "Discharge", "Observation"], "correct": 0, "note": "Immediate reperfusion"},
+    ]).encode("utf-8")
+    r_imp = admin.post("/api/exams/import", data={
+        "category": "bank",
+        "bank": "Arab Board Mixed Bank",
+        "file": (BytesIO(items_json), "ab_bank.json"),
+    }, content_type="multipart/form-data")
+    assert r_imp.status_code == 200
+
+    assert doc.post("/api/admin/exams/move-bank", json={"bank": "Arab Board Mixed Bank", "target_category": "arab_board"}).status_code == 403
+    r_mv = admin.post("/api/admin/exams/move-bank", json={
+        "bank": "Arab Board Mixed Bank",
+        "target_category": "arab_board",
+        "exam_year": "2026",
+        "auto_classify": True,
+    })
+    assert r_mv.status_code == 200, r_mv.get_json()
+    assert r_mv.get_json()["moved"] == 1
+
+    # Verify it now appears under Arab Board 2026 Cardiology
+    cat = doc.get("/api/exams/catalog?category=arab_board").get_json()
+    assert any(str(y["year"]) == "2026" for y in cat["years"])
+    assert any(s["system"] == "Cardiology" for s in cat["systems"])
+
+    # 4. Admin Direct Question & Answer Editor
+    qid = v1_env["db"].bank_items[0]["id"]
+    assert doc.patch(f"/api/admin/exams/item/{qid}", json={"correct": 1}).status_code == 403
+    r_ed = admin.patch(f"/api/admin/exams/item/{qid}", json={"correct": 1, "note": "Updated verified answer key"})
+    assert r_ed.status_code == 200
+    assert r_ed.get_json()["ok"] is True
+    assert r_ed.get_json()["correct"] == 1
+
+    # 5. Verify 5-tab UI, Bottom Nav, Admin Bank Mover & Edit Modal are in HTML
+    html = doc.get("/").get_data(as_text=True)
+    for elem_id in ("home5Grid", "bottomNav", "sectionSubNav", "moveBankTab", "adminMoveBankForm", "adminEditQModal"):
+        assert elem_id in html, f"Missing UI element: {elem_id}"
+
+
+def test_clinical_algorithm_flowchart_poster_endpoint(v1_env, monkeypatch):
+    admin = v1_env["login"]("admin@medref.test", "AdminPassword123!")
+    b_id = admin.post("/api/books", data={"title": "ICU Guidelines", "scope": "public", "file": (BytesIO(b"Refractory septic shock: hydrocortisone 200 mg/day IV. Severe CAP: hydrocortisone 200 mg/day. Avoid steroids in influenza pneumonia."), "icu.txt")}, content_type="multipart/form-data").get_json()["book_id"]
+
+    monkeypatch.setattr(medref, "generate", lambda p, pl, board=False: json.dumps({
+        "title": "ICU Corticosteroid Therapy Algorithm",
+        "subtitle": "Evidence-based clinical flowchart",
+        "not_indicated": {"title": "NOT INDICATED", "items": ["Uncomplicated sepsis without shock", "Influenza pneumonia"]},
+        "entry_step": "1. Evaluate ICU Patient for Corticosteroid Indication",
+        "branches": [
+            {"title": "1. Septic Shock", "kind": "indicated", "points": ["Refractory to vasopressors", "Hydrocortisone 200 mg/day"]},
+            {"title": "2. Severe CAP", "kind": "indicated", "points": ["ICU admission", "Hydrocortisone 200 mg/day x 4-7d"]},
+            {"title": "3. Influenza Pneumonia", "kind": "contraindicated", "points": ["DO NOT administer", "Increased mortality"]},
+        ],
+        "safety_gate": {"title": "PRE-TREATMENT SAFETY GATE", "items": ["Verify antimicrobial coverage", "Baseline glucose & electrolytes"]},
+        "initiations": [
+            {"title": "Continuous IV Infusion", "points": ["200 mg/day continuous", "Less glycemic variability"]},
+            {"title": "Intermittent IV Bolus", "points": ["50 mg IV q6h", "Standard alternative"]},
+        ],
+        "surveillance": [
+            {"title": "Glycemic Control", "points": ["Target 140-180 mg/dL"]},
+            {"title": "Infection Watch", "points": ["Daily fever & WBC check"]},
+            {"title": "Electrolytes & GI", "points": ["Monitor Na+/K+ & GI prophylaxis"]},
+        ],
+        "response_decision": {
+            "question": "Clinical Response at 48-72h?",
+            "improving_title": "IMPROVING",
+            "improving_points": ["Wean vasopressors", "Prepare taper"],
+            "failing_title": "FAILING / DETERIORATING",
+            "failing_points": ["Re-evaluate source control", "Rule out superinfection"],
+        },
+        "transition": {"title": "TRANSITION, TAPER & DISCHARGE", "points": ["Discontinue once off vasopressors", "No taper needed if <= 7 days"]},
+    }))
+
+    doc = v1_env["login"]("pro.doc@medref.test", "ProDoctorPass123!")
+    r = doc.post("/api/summary-poster", json={"books": [b_id], "topic": "ICU Corticosteroid Therapy", "lang": "en"})
+    assert r.status_code == 200, r.get_json()
+    data = r.get_json()["poster"]
+    assert data["title"] == "ICU Corticosteroid Therapy Algorithm"
+    assert len(data["branches"]) == 3
+    assert data["branches"][2]["kind"] == "contraindicated"
+    assert len(data["safety_gate"]["items"]) == 2
+    assert len(data["initiations"]) == 2
+    assert len(data["surveillance"]) == 3
+    assert "improving_points" in data["response_decision"]
+    assert len(data["transition"]["points"]) == 2
+
 
