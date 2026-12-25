@@ -82,6 +82,8 @@ def register_v1_features(
     gemini_request_fn,
     retrieve_fn,
     get_accessible_book_fn,
+    list_accessible_books_fn=None,
+    infer_collection_name_fn=None,
     original_quote_fn,
     is_admin_fn,
     is_pro_fn,
@@ -1459,23 +1461,50 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
         data = request.get_json(silent=True) or {}
         topic = str(data.get("topic") or "").strip()
         raw_books = data.get("books")
+        book_value = data.get("book")
         lang = "ar" if str(data.get("lang") or "en").lower() == "ar" else "en"
         if not topic or len(topic) > 500:
             return jsonify(error="أدخل موضوع البوستر / Enter a poster topic"), 400
-        if not isinstance(raw_books, list) or not raw_books:
-            return jsonify(error="اختر مرجعاً واحداً على الأقل / Select at least one reference"), 400
 
-        book_ids = [int(str(x).strip()) for x in raw_books[:60] if str(x).strip().isdecimal()]
-        if not book_ids:
-            return jsonify(error="Invalid reference selection"), 400
+        book_ids = []
+        if isinstance(raw_books, list) and raw_books:
+            book_ids = [int(str(x).strip()) for x in raw_books[:60] if str(x).strip().isdecimal()]
 
         with db_fn() as conn:
             target_books = []
-            for bid in dict.fromkeys(book_ids):
-                bk = get_accessible_book_fn(conn, user_row, bid)
+            if book_ids:
+                for bid in dict.fromkeys(book_ids):
+                    bk = get_accessible_book_fn(conn, user_row, bid)
+                    if not bk:
+                        return jsonify(error="المرجع غير موجود / Reference not found"), 404
+                    target_books.append(bk)
+            elif isinstance(book_value, str) and book_value.startswith("col:") and list_accessible_books_fn:
+                parts = book_value.split(":", 2)
+                if len(parts) != 3 or parts[1] not in {"public", "private"} or not parts[2].strip():
+                    return jsonify(error="مجموعة مرجع غير صالحة / Invalid reference collection"), 400
+                c_scope, c_name = parts[1], parts[2].strip()
+                all_in_scope = list_accessible_books_fn(conn, user_row, c_scope)
+                for b in all_in_scope:
+                    b_col = (
+                        infer_collection_name_fn(b.get("title", ""), b.get("filename", ""), b.get("collection_name", ""))
+                        if infer_collection_name_fn
+                        else (b.get("collection_name") or b.get("title") or "")
+                    )
+                    if b_col.strip().lower() == c_name.lower():
+                        target_books.append(b)
+                if not target_books:
+                    return jsonify(error="لم يُعثر على ملفات في هذا المرجع / Reference collection not found"), 404
+            elif isinstance(book_value, str) and book_value.strip().lower() in {"all", "public", "private"} and list_accessible_books_fn:
+                target_books = list_accessible_books_fn(conn, user_row, book_value.strip().lower())
+                if not target_books:
+                    return jsonify(error="لا توجد مراجع متاحة / No references available"), 404
+            elif isinstance(book_value, (str, int)) and str(book_value).strip().isdecimal():
+                bk = get_accessible_book_fn(conn, user_row, int(str(book_value).strip()))
                 if not bk:
                     return jsonify(error="المرجع غير موجود / Reference not found"), 404
                 target_books.append(bk)
+            else:
+                return jsonify(error="اختر مرجعاً واحداً على الأقل / Select at least one reference"), 400
 
             day = date.today().isoformat()
             quota = plan_limits_fn(user_row)["daily_quota"]
@@ -1487,8 +1516,9 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
                 return jsonify(error="تم الوصول إلى الحد اليومي / Daily limit reached"), 429
 
             hits = []
-            for bk in target_books:
-                hits.extend(retrieve_fn(conn, bk, topic, "summary", board=True, bounds=None, allow_short_fallback=True)[:10])
+            per_book = max(3, min(10, 24 // max(1, len(target_books))))
+            for bk in target_books[:30]:
+                hits.extend(retrieve_fn(conn, bk, topic, "summary", board=True, bounds=None, allow_short_fallback=True)[:per_book])
             hits = hits[:24]
 
         if not hits:

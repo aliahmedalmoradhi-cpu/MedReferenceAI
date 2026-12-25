@@ -1539,23 +1539,27 @@
   }
 
   // =========================================================================
-  // 12. 5-Tab Home Grid + Fixed 5-Tab Bottom Nav + Section Sub-Nav
+  // 12. 5 Square Home Icons + Section Hub of Square Sub-Icons + Bottom Nav
   // =========================================================================
+  const isAdminUser = () => Boolean(A()?.getUser?.()?.admin || A()?.getMe?.()?.admin);
+  let activeHubGroupId = null;
+
   const NAV_GROUPS = [
     {
       id: "ai",
       icon: "🔬",
       ar: "البحث والذكاء",
       en: "AI & Search",
-      descAr: "البحث الموثّق، الملخصات والبوستر الخوارزمي، إجماع الوكلاء، مقارنة المراجع، والعرض التقديمي",
-      descEn: "Grounded search, summaries & algorithm posters, multi-agent consensus, reference diff, slides",
-      defaultMode: "ask",
+      shortAr: "البحث والذكاء",
+      shortEn: "AI Search",
+      descAr: "5 أدوات ذكية للمراجع",
+      descEn: "5 smart reference tools",
       modes: [
-        { id: "ask", ar: "بحث موثّق", en: "Ask" },
-        { id: "summary", ar: "ملخص + بوستر", en: "Summary & Poster" },
-        { id: "consensus", ar: "إجماع الوكلاء", en: "Consensus" },
-        { id: "compare", ar: "مقارنة المراجع", en: "Compare" },
-        { id: "slides", ar: "عرض تقديمي PPTX", en: "Slides PPTX" },
+        { id: "ask", icon: "🔍", ar: "بحث موثّق", en: "Ask", descAr: "إجابة موثّقة بالصفحة", descEn: "Page-cited answers" },
+        { id: "summary", icon: "🧬", ar: "ملخص وبوستر", en: "Summary & Poster", descAr: "تلخيص وبوستر خوارزمي", descEn: "Summary & flowchart poster" },
+        { id: "consensus", icon: "🧠", ar: "إجماع الوكلاء", en: "Consensus AI", descAr: "رأي ثاني (3 وكلاء)", descEn: "Multi-agent second opinion" },
+        { id: "compare", icon: "⚖️", ar: "مقارنة المراجع", en: "Compare Refs", descAr: "اتفاق واختلاف الكتب", descEn: "Guideline vs textbook diff" },
+        { id: "slides", icon: "📊", ar: "عرض تقديمي", en: "Slides PPTX", descAr: "بوربوينت مصوّر جاهز", descEn: "Editable illustrated PPTX" },
       ],
     },
     {
@@ -1563,12 +1567,13 @@
       icon: "🩺",
       ar: "الحالات والفحوصات",
       en: "Clinical & Labs",
-      descAr: "رفع الفحوصات والصور، تنظيم الهستوري والاكزمنيشن للميتنج، وتقارير طبية + 8 حاسبات سريرية",
-      descEn: "Upload labs/imaging, organize History & Exam for meetings, medical reports + 8 clinical calculators",
-      defaultMode: "clinical",
+      shortAr: "الحالات",
+      shortEn: "Clinical",
+      descAr: "التقارير والحاسبات",
+      descEn: "Reports & calculators",
       modes: [
-        { id: "clinical", ar: "الحالة والفحوصات", en: "Case & Labs" },
-        { id: "calculators", ar: "الحاسبات السريرية", en: "Calculators" },
+        { id: "clinical", icon: "📋", ar: "الفحوصات والميتنج", en: "Case & Labs", descAr: "تفسير صور وتقرير حالة", descEn: "Labs & meeting report" },
+        { id: "calculators", icon: "🧮", ar: "الحاسبات السريرية", en: "Calculators", descAr: "8 حاسبات طبية دقيقة", descEn: "8 clinical calculators" },
       ],
     },
     {
@@ -1576,13 +1581,14 @@
       icon: "🎯",
       ar: "النماذج والبورد",
       en: "Boards & Exams",
-      descAr: "البورد العربي واليمني (سنوات وأجهزة)، بنوك الأسئلة، مولّد MCQ مع Anki، واختبار OSCE",
-      descEn: "Arab & Yemeni Board (Years & Systems), question banks, MCQ + Anki generator, OSCE examiner",
-      defaultMode: "banks",
+      shortAr: "البورد",
+      shortEn: "Boards",
+      descAr: "عربي · يمني · بنوك",
+      descEn: "Arab · Yemeni · Banks",
       modes: [
-        { id: "banks", ar: "البورد والبنوك", en: "Boards & Banks" },
-        { id: "mcq", ar: "مولّد MCQ", en: "MCQ Generator" },
-        { id: "osce", ar: "ممتحن OSCE", en: "OSCE Examiner" },
+        { id: "banks", icon: "🏆", ar: "البورد والبنوك", en: "Boards & Banks", descAr: "عربي ويمني وسنوات وأجهزة", descEn: "Arab, Yemeni & banks" },
+        { id: "mcq", icon: "📝", ar: "مولّد MCQ", en: "MCQ & Anki", descAr: "أسئلة مع تكرار متباعد", descEn: "MCQs + Anki export" },
+        { id: "osce", icon: "🎙️", ar: "ممتحن OSCE", en: "OSCE Examiner", descAr: "محاكاة اختبار عملي", descEn: "Interactive OSCE station" },
       ],
     },
     {
@@ -1590,57 +1596,132 @@
       icon: "📚",
       ar: "المكتبة والمراجع",
       en: "Library & Refs",
-      descAr: "استعراض المراجع المجمّعة (هاريسون، دافيدسون...)، رفع كتبك الخاصة، المحفوظات، والتحقق من النص",
-      descEn: "Browse grouped references (Harrison, Davidson...), upload books, saved items, text verification",
-      defaultMode: "refs",
+      shortAr: "المكتبة",
+      shortEn: "Library",
+      descAr: "الكتب والمحفوظات",
+      descEn: "Books & saved items",
       modes: [
-        { id: "refs", ar: "المراجع والكتب", en: "References" },
-        { id: "library", ar: "المحفوظات", en: "Saved" },
-        { id: "verify", ar: "تحقق من معلومة", en: "Verify" },
+        { id: "refs", icon: "📘", ar: "المراجع والكتب", en: "References", descAr: "هاريسون، دافيدسون وكتبك", descEn: "Grouped textbooks & uploads" },
+        { id: "library", icon: "🗂️", ar: "سجل المحفوظات", en: "Saved History", descAr: "آخر 100 بحث وتقرير", descEn: "Last 100 answers & reports" },
+        { id: "verify", icon: "✅", ar: "تحقق من معلومة", en: "Verify Quotes", descAr: "مطابقة الاقتباس بالأصل", descEn: "Verify quotes against PDF" },
       ],
     },
     {
       id: "account",
       icon: "⚙️",
-      ar: "حسابي / الإدارة",
-      en: "Account / Admin",
-      descAr: "إدارة الحساب والباقة، طلب تفعيل Pro، الدعم المباشر، ولوحة تحكم الأدمن",
-      descEn: "Account & plan, Pro activation, support chat, and Admin dashboard",
-      defaultMode: "admin",
+      ar: "الإدارة / حسابي",
+      en: "Admin / Account",
+      shortAr: "حسابي",
+      shortEn: "Account",
+      descAr: "الحساب والباقة والدعم",
+      descEn: "Account, plan & support",
       modes: [
-        { id: "admin", ar: "لوحة الإدارة", en: "Admin Panel" },
+        { id: "admin", icon: "👥", ar: "إدارة الحسابات", en: "Accounts & Pro", descAr: "تفعيل Pro والأدوار", descEn: "Manage users & Pro", adminTab: "adminUsersBox" },
+        { id: "admin", icon: "📊", ar: "التحليلات والترقيات", en: "Analytics & Pro", descAr: "الإحصائيات وطلبات Pro", descEn: "Analytics & upgrades", adminTab: "adminAnalyticsBox" },
+        { id: "admin", icon: "🛠️", ar: "تصحيح الأسئلة", en: "Question Edits", descAr: "ملاحظات وتعديلات البنوك", descEn: "Reported corrections", adminTab: "adminFeedbackBox" },
+        { id: "admin", icon: "💬", ar: "دعم المستخدمين", en: "Support Inbox", descAr: "الرد على رسائل الأطباء", descEn: "Reply to user chats", adminTab: "adminSupportBox" },
+      ],
+      userModes: [
+        { id: "plan", icon: "⭐", ar: "باقتي وطلب Pro", en: "My Plan & Pro", descAr: "حالة الحساب والترقية", descEn: "Plan status & Pro upgrade" },
+        { id: "support", icon: "💬", ar: "تواصل مع الإدارة", en: "Support Chat", descAr: "دردشة مباشرة مع المشرف", descEn: "Direct chat with admin" },
       ],
     },
   ];
 
   function findGroupForMode(mode) {
     if (!mode || mode === "home") return null;
+    if (mode === "hub" && activeHubGroupId) {
+      return NAV_GROUPS.find((g) => g.id === activeHubGroupId) || null;
+    }
     for (const g of NAV_GROUPS) {
       if (g.modes.some((m) => m.id === mode)) return g;
     }
     return null;
   }
 
-  function openNavGroup(group) {
-    const me = A()?.getMe?.();
-    if (group.id === "account") {
-      if (me?.is_admin) {
-        A().openTool("admin");
-      } else {
-        A().openTool("home");
-        const target = $("planBanner") && !$("planBanner").classList.contains("hidden") ? $("planBanner") : $("account");
-        target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-      }
-      return;
+  function renderSectionHub(group) {
+    const grid = $("sectionHubGrid");
+    const sub = $("sectionHubSub");
+    const heading = $("heading");
+    if (!grid || !group) return;
+    const isAdmin = isAdminUser();
+    if (heading) {
+      heading.textContent = group.id === "account"
+        ? (isAdmin ? tr("لوحة الإدارة والحسابات", "Admin Dashboard") : tr("حسابي والدعم", "My Account & Support"))
+        : tr(group.ar, group.en);
     }
-    A().openTool(group.defaultMode);
+    if (sub) {
+      sub.textContent = tr("اختر القسم الفرعي المطلوب:", "Choose a section to open:");
+    }
+    grid.replaceChildren();
+    const items = group.id === "account" && !isAdmin ? (group.userModes || []) : group.modes;
+    for (const item of items) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "hub-card";
+      card.dataset.tone = group.id;
+      const ic = document.createElement("span");
+      ic.className = "h5-icon";
+      ic.textContent = item.icon || group.icon;
+      const title = document.createElement("strong");
+      title.textContent = tr(item.ar, item.en);
+      const desc = document.createElement("small");
+      desc.textContent = tr(item.descAr || "", item.descEn || "");
+      card.append(ic, title, desc);
+      card.onclick = () => {
+        if (item.id === "plan") {
+          A().openTool("home");
+          const target = $("planBanner") && !$("planBanner").classList.contains("hidden") ? $("planBanner") : $("account");
+          target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+          return;
+        }
+        if (item.id === "support") {
+          const drawer = $("chatDrawer");
+          if (drawer) {
+            drawer.classList.remove("hidden");
+            loadUserChat().catch(() => {});
+          }
+          return;
+        }
+        A().openTool(item.id);
+        if (item.adminTab) {
+          setTimeout(() => {
+            if (item.adminTab === "adminAnalyticsBox") $("admTabAnalytics")?.click();
+            else if (item.adminTab === "adminFeedbackBox") $("admTabFeedback")?.click();
+            else if (item.adminTab === "adminSupportBox") $("admTabSupport")?.click();
+            else $("admTabUsers")?.click();
+          }, 30);
+        }
+      };
+      grid.append(card);
+    }
+  }
+
+  function openNavGroup(group) {
+    activeHubGroupId = group.id;
+    A().openTool("hub");
+    renderSectionHub(group);
+  }
+
+  function handleBack() {
+    const curMode = A()?.getMode?.();
+    if (!curMode || curMode === "home" || curMode === "hub") {
+      activeHubGroupId = null;
+      return false;
+    }
+    const g = findGroupForMode(curMode);
+    if (g) {
+      openNavGroup(g);
+      return true;
+    }
+    return false;
   }
 
   function render5TabHomeAndBottomNav(activeMode) {
-    const me = A()?.getMe?.();
+    const isAdmin = isAdminUser();
     const activeGroup = findGroupForMode(activeMode);
 
-    // 1. Render Home 5-Card Grid
+    // 1. Render Home 5 Square Icon Tiles
     const grid = $("home5Grid");
     if (grid) {
       grid.replaceChildren();
@@ -1654,7 +1735,7 @@
         ic.textContent = g.icon;
         const title = document.createElement("strong");
         title.textContent = g.id === "account"
-          ? (me?.is_admin ? tr("لوحة الإدارة والحسابات", "Admin & Accounts") : tr("حسابي والباقة", "My Account & Plan"))
+          ? (isAdmin ? tr("الإدارة", "Admin") : tr("حسابي", "Account"))
           : tr(g.ar, g.en);
         const desc = document.createElement("small");
         desc.textContent = tr(g.descAr, g.descEn);
@@ -1664,7 +1745,7 @@
       }
     }
 
-    // 2. Render Fixed Bottom Navigation Bar (5 tabs)
+    // 2. Render Fixed Bottom Navigation Bar (5 compact single-line tabs)
     const bnav = $("bottomNav");
     if (bnav) {
       bnav.replaceChildren();
@@ -1678,19 +1759,31 @@
         ic.textContent = g.icon;
         const lbl = document.createElement("span");
         lbl.textContent = g.id === "account"
-          ? (me?.is_admin ? tr("الإدارة", "Admin") : tr("حسابي", "Account"))
-          : tr(g.ar, g.en);
+          ? (isAdmin ? tr("الإدارة", "Admin") : tr("حسابي", "Account"))
+          : tr(g.shortAr || g.ar, g.shortEn || g.en);
         btn.append(ic, lbl);
         btn.onclick = () => openNavGroup(g);
         bnav.append(btn);
       }
     }
 
-    // 3. Render Section Sub-Nav pills when inside a group with >1 sub-tool
+    // 3. Update Back button label & Section Sub-Nav pills (only inside actual tools, hidden on hub)
+    const backBtn = $("back");
+    if (backBtn) {
+      if (activeMode && activeMode !== "home" && activeMode !== "hub" && activeGroup) {
+        const grpLabel = activeGroup.id === "account"
+          ? (isAdmin ? tr("أقسام الإدارة", "Admin Menu") : tr("حسابي", "Account"))
+          : tr(activeGroup.ar, activeGroup.en);
+        backBtn.textContent = tr(`→  ${grpLabel}`, `←  ${grpLabel}`);
+      } else {
+        backBtn.textContent = tr("→  الرئيسية", "←  Home");
+      }
+    }
+
     const subNav = $("sectionSubNav");
     if (subNav) {
       subNav.replaceChildren();
-      if (activeGroup && activeGroup.modes.length > 1) {
+      if (activeMode && activeMode !== "hub" && activeGroup && activeGroup.id !== "account" && activeGroup.modes.length > 1) {
         subNav.classList.remove("hidden");
         for (const m of activeGroup.modes) {
           const pill = document.createElement("button");
@@ -1704,6 +1797,10 @@
         subNav.classList.add("hidden");
       }
     }
+
+    if (activeMode === "hub" && activeGroup) {
+      renderSectionHub(activeGroup);
+    }
   }
 
   // =========================================================================
@@ -1712,8 +1809,7 @@
   function renderGroupedScope(boxId, groups, scope) {
     const box = $(boxId);
     if (!box) return;
-    const me = A()?.getMe?.();
-    const isAdmin = !!me?.is_admin;
+    const isAdmin = isAdminUser();
     box.replaceChildren();
     if (!groups.length) {
       const e = document.createElement("div");
@@ -2346,6 +2442,81 @@
     container.replaceChildren(root);
   }
 
+  function normalizeAlgoPoster(rawP, fallbackTitle, fallbackRef) {
+    const sg = rawP.safety_gate;
+    const sgItems = sg
+      ? [
+          ...(sg.items || []),
+          ...(sg.checks || []),
+          ...(sg.left_items || []),
+          ...(sg.right_items || []),
+        ].filter(Boolean)
+      : [];
+    const ni = rawP.not_indicated;
+    return {
+      title: rawP.title || fallbackTitle || "Clinical Management Algorithm",
+      subtitle: rawP.subtitle || "",
+      reference: (rawP.references_used || []).join(" · ") || fallbackRef || "",
+      not_indicated: ni
+        ? { title: ni.title || ni.heading || "NOT INDICATED", items: ni.items || [] }
+        : (rawP.not_indicated_items ? { title: "NOT INDICATED", items: rawP.not_indicated_items } : null),
+      entry_step: rawP.entry_step || rawP.entry_banner || "1. Evaluate Clinical Presentation",
+      branches: (rawP.branches || []).map((b) => ({
+        title: (b.number ? `${b.number}. ` : "") + (b.title || b.heading || ""),
+        kind: b.is_warning || b.kind === "contraindicated" ? "contraindicated" : "indicated",
+        points: b.points || b.bullets || [],
+      })),
+      safety_gate: sgItems.length
+        ? { title: sg.title || sg.heading || "PRE-TREATMENT SAFETY GATE", items: sgItems }
+        : null,
+      initiations: (rawP.initiations || []).map((x) => ({ title: x.title || "", points: x.points || x.bullets || [] })),
+      surveillance: (rawP.surveillance || []).map((x) => ({ title: x.title || "", points: x.points || x.bullets || [] })),
+      response_decision: rawP.response_decision ? {
+        question: rawP.response_decision.question || rawP.response_decision.diamond || "Clinical Response?",
+        improving_title: rawP.response_decision.improving_title || "IMPROVING",
+        improving_points: rawP.response_decision.improving_points || rawP.response_decision.improving_bullets || [],
+        failing_title: rawP.response_decision.failing_title || "FAILING",
+        failing_points: rawP.response_decision.failing_points || rawP.response_decision.failing_bullets || [],
+      } : null,
+      transition: rawP.transition ? {
+        title: rawP.transition.title || rawP.transition.heading || "TRANSITION & DISCHARGE",
+        points: rawP.transition.points || (rawP.transition.rows || []).map((r) => `${r.from} → ${r.to}`),
+      } : null,
+    };
+  }
+
+  function initDirectAlgoPosterButton() {
+    const btn = $("directAlgoPosterBtn");
+    if (!btn) return;
+    btn.onclick = A().run(async () => {
+      const bookVal = $("books")?.value || "";
+      const topic = $("question")?.value?.trim() || "";
+      if (!bookVal) throw Error(tr("اختر مرجعاً أو مكتبة أولاً.", "Select a reference or library first."));
+      if (!topic) throw Error(tr("أدخل اسم الموضوع الطبي أولاً.", "Enter a medical topic first."));
+      btn.disabled = true;
+      $("status").textContent = tr("جارٍ تصميم البوستر الخوارزمي السريري من المرجع المحدد...", "Generating Clinical Algorithm Flowchart Poster...");
+      try {
+        const res = await A().api("/api/summary-poster", "POST", {
+          book: bookVal,
+          topic,
+          lang: $("output")?.value || "en",
+        });
+        const normP = normalizeAlgoPoster(res.poster || res, topic, "");
+        const msgs = $("messages");
+        if (msgs) {
+          msgs.classList.remove("hidden");
+          const card = document.createElement("div");
+          renderAlgorithmPoster(card, normP);
+          msgs.prepend(card);
+          card.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        $("status").textContent = "";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
   // Enhance attachSummaryPoster to also include a 1-click button for the Clinical Algorithm Flowchart Poster
   const _origAttachSummaryPoster = attachSummaryPoster;
   function attachEnhancedSummaryPoster(container, question, result) {
@@ -2367,38 +2538,9 @@
         const res = await A().api("/api/summary-poster", "POST", {
           book: bookVal,
           topic: question || result?.reference || "Clinical Management Algorithm",
-          lang: "en",
+          lang: $("output")?.value || "en",
         });
-        const rawP = res.poster || res;
-        const normP = {
-          title: rawP.title || question,
-          subtitle: rawP.subtitle || "",
-          reference: (rawP.references_used || []).join(" · ") || result?.reference || "",
-          not_indicated: rawP.not_indicated || (rawP.not_indicated_items ? { title: "NOT INDICATED", items: rawP.not_indicated_items } : null),
-          entry_step: rawP.entry_step || rawP.entry_banner || "1. Evaluate Clinical Presentation",
-          branches: (rawP.branches || []).map((b) => ({
-            title: b.title || b.heading || "",
-            kind: b.is_warning || b.kind === "contraindicated" ? "contraindicated" : "indicated",
-            points: b.points || b.bullets || [],
-          })),
-          safety_gate: rawP.safety_gate ? {
-            title: rawP.safety_gate.title || rawP.safety_gate.heading || "PRE-TREATMENT SAFETY GATE",
-            items: rawP.safety_gate.items || rawP.safety_gate.checks || [],
-          } : null,
-          initiations: (rawP.initiations || []).map((x) => ({ title: x.title || "", points: x.points || x.bullets || [] })),
-          surveillance: (rawP.surveillance || []).map((x) => ({ title: x.title || "", points: x.points || x.bullets || [] })),
-          response_decision: rawP.response_decision ? {
-            question: rawP.response_decision.question || rawP.response_decision.diamond || "Clinical Response?",
-            improving_title: rawP.response_decision.improving_title || "IMPROVING",
-            improving_points: rawP.response_decision.improving_points || rawP.response_decision.improving_bullets || [],
-            failing_title: rawP.response_decision.failing_title || "FAILING",
-            failing_points: rawP.response_decision.failing_points || rawP.response_decision.failing_bullets || [],
-          } : null,
-          transition: rawP.transition ? {
-            title: rawP.transition.title || rawP.transition.heading || "TRANSITION & DISCHARGE",
-            points: rawP.transition.points || (rawP.transition.rows || []).map((r) => `${r.from} → ${r.to}`),
-          } : null,
-        };
+        const normP = normalizeAlgoPoster(res.poster || res, question, result?.reference || "");
         renderAlgorithmPoster(slot, normP);
         slot.scrollIntoView({ behavior: "smooth", block: "start" });
         $("status").textContent = "";
@@ -2427,6 +2569,7 @@
     initAdminTabs();
     initSupportChat();
     initAdminBankMoverAndQEditor();
+    initDirectAlgoPosterButton();
     renderCalculators();
   }
 
@@ -2434,6 +2577,7 @@
     attachSummaryPoster: attachEnhancedSummaryPoster,
     openQuestionFeedback,
     openAdminEditQuestion,
+    handleBack,
     onReady: () => {
       bootstrap();
       render5TabHomeAndBottomNav("home");

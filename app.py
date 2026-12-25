@@ -2122,23 +2122,29 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 body.has-bottom-nav main{padding-bottom:92px}
 #bottomNav{position:fixed;bottom:0;left:0;right:0;z-index:75;display:grid;grid-template-columns:repeat(5,1fr);background:var(--panel);border-top:1.5px solid var(--line);box-shadow:0 -6px 24px #0b354d18;padding:4px 4px calc(6px + env(safe-area-inset-bottom,0px))}
 #bottomNav.hidden,#adminEditQModal.hidden{display:none!important}
-#bottomNav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:6px 2px;min-height:54px;border-radius:12px;background:transparent;color:var(--muted);font-size:11px;font-weight:700;border:none;box-shadow:none}
-#bottomNav button svg{width:21px;height:21px}
+#bottomNav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:6px 2px;min-height:54px;border-radius:12px;background:transparent;color:var(--muted);font-size:10.5px;line-height:1.15;font-weight:700;border:none;box-shadow:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bottomNav button .bnav-ic{font-size:19px;line-height:1;display:block}
+#bottomNav button svg{width:20px;height:20px}
 #bottomNav button.active{color:var(--accent);background:#e6f6f4}
 .dark #bottomNav button.active{background:#12383a;color:#79e0ce}
 body.has-bottom-nav #chatFab{bottom:78px}
 body.has-bottom-nav #chatDrawer{bottom:136px}
 #sectionSubNav{display:flex;gap:6px;overflow-x:auto;padding:2px 0 10px;margin:0 0 12px;scrollbar-width:thin}
 #sectionSubNav button{flex:0 0 auto;padding:7px 13px;min-height:36px;border-radius:999px;font-size:13px;white-space:nowrap}
-.home-5grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:16px 0}
-.home-5card{display:flex;align-items:center;gap:14px;padding:18px;border-radius:18px;background:var(--panel);border:1.5px solid var(--line);box-shadow:var(--shadow);text-align:start;color:var(--ink);cursor:pointer;transition:transform .18s,border-color .18s}
-.home-5card:hover{transform:translateY(-2px);border-color:var(--accent)}
-.home-5card .h5-ic{width:48px;height:48px;border-radius:14px;flex:none;display:grid;place-items:center;background:linear-gradient(135deg,#0b354d,#0a8b84);color:#fff}
-.home-5card .h5-ic svg{width:24px;height:24px}
-.home-5card strong{display:block;font-size:15.5px}
-.home-5card small{display:block;color:var(--muted);font-size:12.5px;margin-top:3px;line-height:1.4}
+.home-5grid,.hub-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+@media (min-width:680px){.home-5grid{grid-template-columns:repeat(5,minmax(0,1fr))}.hub-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.home-5card,.hub-card{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;padding:18px 12px;aspect-ratio:1/1;min-height:132px;border-radius:20px;background:var(--panel);border:1.5px solid var(--line);box-shadow:var(--shadow);color:var(--ink);cursor:pointer;transition:transform .16s,border-color .16s,box-shadow .16s}
+.home-5card:hover,.hub-card:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:0 12px 26px #0b354d1a}
+.home-5card .h5-icon,.hub-card .h5-icon{width:54px;height:54px;border-radius:16px;display:grid;place-items:center;font-size:26px;background:linear-gradient(135deg,#0b354d,#0a8b84);color:#fff;box-shadow:0 6px 14px #0a8b8433}
+.home-5card[data-group="clinical"] .h5-icon,.hub-card[data-tone="clinical"] .h5-icon{background:linear-gradient(135deg,#0f766e,#10b981)}
+.home-5card[data-group="boards"] .h5-icon,.hub-card[data-tone="boards"] .h5-icon{background:linear-gradient(135deg,#1d4ed8,#3b82f6)}
+.home-5card[data-group="library"] .h5-icon,.hub-card[data-tone="library"] .h5-icon{background:linear-gradient(135deg,#6d28d9,#8b5cf6)}
+.home-5card[data-group="account"] .h5-icon,.hub-card[data-tone="account"] .h5-icon{background:linear-gradient(135deg,#b45309,#f59e0b)}
+.home-5card strong,.hub-card strong{display:block;font-size:14.5px;line-height:1.25}
+.home-5card small,.hub-card small{display:block;color:var(--muted);font-size:11.5px;line-height:1.3;max-width:16ch}
 .col-card{padding:14px 16px;border-radius:14px;background:var(--bg);border:1.5px solid var(--line);display:grid;gap:8px}
-.col-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.col-head,.col-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.col-meta{font-size:12.5px;color:var(--muted);margin-top:3px}
 .col-parts{padding-top:8px;border-top:1px dashed var(--line);display:grid;gap:6px}
 .col-part-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;padding:6px 10px;border-radius:8px;background:var(--panel);border:1px solid var(--line)}
 #adminEditQModal{position:fixed;inset:0;z-index:96;background:#00000066;display:grid;place-items:center;padding:16px;overflow-y:auto}
@@ -2251,6 +2257,10 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
 <article class="content">
 <h1 id="heading"></h1>
 <div id="sectionSubNav" class="hidden"></div>
+<section id="sectionHubPage" class="hidden">
+<p id="sectionHubSub" class="muted" style="margin:0 0 12px"></p>
+<div id="sectionHubGrid" class="hub-grid"></div>
+</section>
 <div id="picker"><label for="books" data-ar="المرجع أو المكتبة" data-en="Reference or library"></label>
 <select id="books"></select><button type="button" class="secondary hidden" id="goRefs" data-ar="رفع وإدارة المراجع" data-en="Upload & manage files"></button></div>
 <section id="banks" class="hidden">
@@ -2553,6 +2563,7 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
 <button type="button" id="locate" class="secondary hidden" data-ar="بحث في صفحات الكتاب" data-en="Find matching pages"></button>
 <section id="matches" aria-live="polite"></section>
 <button id="send" type="submit" data-ar="إرسال" data-en="Send">إرسال</button>
+<button type="button" id="directAlgoPosterBtn" class="hidden" style="background:linear-gradient(100deg,#0b354d,#0a8b84);color:#fff" data-ar="🧬 إنشاء البوستر الخوارزمي مباشرةً (Algorithm Poster)" data-en="🧬 Generate Clinical Algorithm Poster Directly">🧬 إنشاء البوستر الخوارزمي مباشرةً (Algorithm Poster)</button>
 </form>
 <div id="messages" aria-live="polite"></div>
 <button id="newChat" class="secondary" data-ar="طلب جديد" data-en="New request"></button>
@@ -3083,6 +3094,7 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
     ).append(b);
   }
   $("back").onclick = () => {
+    if (window.MedRefV1?.handleBack?.()) return;
     openTool("home");
     location.hash = "home";
   };
@@ -3471,20 +3483,27 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
     selected();
     if ($("books").options.length)
       $("books").options[0].text = tr("اختر مرجعاً أو مكتبة", "Select reference or library");
-    if (mode === "home") return;
+    if (mode === "home") {
+      window.MedRefV1?.onModeChange?.("home");
+      return;
+    }
 
     const entry = tools.find((t) => t[0] === mode);
+    const isHub = mode === "hub";
     const task = ["ask", "summary", "slides"].includes(mode);
     const needsPicker = ["ask", "summary", "refs"].includes(mode);
     document
       .querySelectorAll("[data-tool]")
       .forEach((b) => b.setAttribute("aria-pressed", b.dataset.tool === mode));
-    $("heading").textContent =
-      mode === "admin"
-        ? tr("إدارة الحسابات وتفعيل Pro", "Account Management & Pro Activation")
-        : entry
-          ? entry[lang === "ar" ? 1 : 2]
-          : "";
+    if (!isHub) {
+      $("heading").textContent =
+        mode === "admin"
+          ? tr("إدارة الحسابات وتفعيل Pro", "Account Management & Pro Activation")
+          : entry
+            ? entry[lang === "ar" ? 1 : 2]
+            : "";
+    }
+    $("sectionHubPage").classList.toggle("hidden", !isHub);
     $("refs").classList.toggle("hidden", mode !== "refs");
     $("adminPage").classList.toggle("hidden", mode !== "admin");
     $("clinicalPage").classList.toggle("hidden", mode !== "clinical");
@@ -3496,7 +3515,9 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
     $("library").classList.toggle("hidden", mode !== "library");
     $("verify").classList.toggle("hidden", mode !== "verify");
     $("banks").classList.toggle("hidden", mode !== "banks");
+    $("messages").classList.toggle("hidden", !task);
     for (const k of ["ask", "newChat"]) $(k).classList.toggle("hidden", !task);
+    $("directAlgoPosterBtn").classList.toggle("hidden", mode !== "summary");
     $("picker").classList.toggle("hidden", !needsPicker);
     $("rangeBox").classList.toggle("hidden", mode !== "summary");
     $("slideOptions").classList.toggle("hidden", mode !== "slides");
@@ -4401,6 +4422,7 @@ body.has-bottom-nav #chatDrawer{bottom:136px}
     getLang: () => lang,
     getBooks: () => books,
     getUser: () => meUser,
+    getMe: () => meUser,
     getMode: () => mode,
     openTool,
     loadBooks,
@@ -4927,6 +4949,58 @@ def history(user_row):
     return jsonify([dict(row) for row in rows])
 
 
+def _parse_llm_json_response(raw_text) -> dict | None:
+    """Parse LLM JSON robustly: strips markdown fences and recovers complete items if output truncated."""
+    if not isinstance(raw_text, str):
+        return None
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    # 1. Direct parse
+    try:
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj
+    except (json.JSONDecodeError, TypeError):
+        pass
+    # 2. Outermost {...} slice
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        try:
+            obj = json.loads(cleaned[start : end + 1])
+            if isinstance(obj, dict):
+                return obj
+        except (json.JSONDecodeError, TypeError):
+            pass
+    # 3. Truncated JSON recovery for "claims" or "slides" arrays
+    if start != -1:
+        frag = cleaned[start:]
+        dec = json.JSONDecoder()
+        for key in ("claims", "slides"):
+            m = re.search(rf'"{key}"\s*:\s*\[', frag)
+            if not m:
+                continue
+            pos = m.end()
+            recovered = []
+            while pos < len(frag):
+                while pos < len(frag) and frag[pos] in " \t\r\n,":
+                    pos += 1
+                if pos >= len(frag) or frag[pos] != "{":
+                    break
+                try:
+                    item, next_pos = dec.raw_decode(frag, pos)
+                    if isinstance(item, dict):
+                        recovered.append(item)
+                    pos = next_pos
+                except json.JSONDecodeError:
+                    break
+            if recovered:
+                return {key: recovered}
+    return None
+
+
 @app.post("/api/ask")
 @require_auth()
 def ask_reference(user_row):
@@ -5348,10 +5422,7 @@ def answer_from_reference(user_row, hits, book, question, language, fallback, mo
             json.dumps({"question": question, "passages": passages}, ensure_ascii=False),
             structured or mode == "slides",
         )
-        try:
-            parsed = json.loads(response_text)
-        except (json.JSONDecodeError, TypeError):
-            parsed = None
+        parsed = _parse_llm_json_response(response_text)
 
         if mode == "slides" and isinstance(parsed, dict) and isinstance(parsed.get("slides"), list):
             validated_slides: list[dict] = []
@@ -6007,6 +6078,8 @@ register_v1_features(
     gemini_request_fn=lambda *a, **kw: gemini_request(*a, **kw),
     retrieve_fn=lambda *a, **kw: retrieve(*a, **kw),
     get_accessible_book_fn=lambda *a, **kw: get_accessible_book(*a, **kw),
+    list_accessible_books_fn=lambda *a, **kw: list_accessible_books(*a, **kw),
+    infer_collection_name_fn=infer_collection_name,
     original_quote_fn=lambda *a, **kw: original_quote(*a, **kw),
     is_admin_fn=is_admin,
     is_pro_fn=is_pro,
