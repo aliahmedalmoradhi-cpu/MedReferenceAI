@@ -831,3 +831,69 @@ def test_clinical_algorithm_flowchart_poster_endpoint(v1_env, monkeypatch):
     assert len(data["transition"]["points"]) == 2
 
 
+def test_resilient_summary_json_recovery_grouped_poster_and_section_hub_ui(v1_env, monkeypatch):
+    # 1. Markdown-fenced JSON & truncated claims JSON recover cleanly without "Invalid summary format"
+    fenced = '```json\n{"claims":[{"text":"Point A","source":1,"quote":"exact quote text"}]}\n```'
+    assert medref._parse_llm_json_response(fenced)["claims"][0]["text"] == "Point A"
+
+    truncated = (
+        '{"claims":['
+        '{"text":"Duke criteria diagnose infective endocarditis.","source":1,"quote":"Duke criteria diagnose infective endocarditis"},'
+        '{"text":"Truncated incomplete item...'
+    )
+    recovered = medref._parse_llm_json_response(truncated)
+    assert recovered is not None
+    assert len(recovered["claims"]) == 1
+    assert "Duke criteria" in recovered["claims"][0]["text"]
+
+    admin = v1_env["login"]("admin@medref.test", "AdminPassword123!")
+    doc = v1_env["login"]("pro.doc@medref.test", "ProDoctorPass123!")
+
+    # 2. Upload 2 parts of Harrison and call /api/summary-poster with book="col:public:Harrison's Principles of Internal Medicine"
+    admin.post("/api/books", data={"title": "Harrison Part 1", "scope": "public", "file": (BytesIO(b"Infective endocarditis is diagnosed using Modified Duke criteria and blood cultures."), "h1.txt")}, content_type="multipart/form-data")
+    admin.post("/api/books", data={"title": "Harrison Part 2", "scope": "public", "file": (BytesIO(b"Empiric therapy for infective endocarditis includes vancomycin plus ceftriaxone pending cultures."), "h2.txt")}, content_type="multipart/form-data")
+
+    # End-to-end /api/ask summary with truncated JSON still succeeds (200) instead of Invalid summary format!
+    monkeypatch.setattr(
+        medref,
+        "generate",
+        lambda p, pl, board=False: (
+            '```json\n{"claims":[{"text":"Modified Duke criteria and blood cultures establish infective endocarditis.",'
+            '"source":1,"quote":"Modified Duke criteria and blood cultures"},{"text":"Cut off mid-stream'
+        ),
+    )
+    r_sum = doc.post("/api/ask", json={
+        "book": "col:public:Harrison's Principles of Internal Medicine",
+        "question": "Infective endocarditis",
+        "mode": "summary",
+        "depth": "board",
+        "lang": "en",
+    })
+    assert r_sum.status_code == 200, r_sum.get_json()
+    assert r_sum.get_json()["grounded"] is True
+
+    # End-to-end /api/summary-poster accepts grouped collection book="col:public:..."
+    monkeypatch.setattr(medref, "generate", lambda p, pl, board=False: json.dumps({
+        "title": "Infective Endocarditis Algorithm",
+        "entry_step": "Suspect IE: Obtain 3 sets of blood cultures + TTE/TEE",
+        "branches": [
+            {"number": "1", "title": "Native Valve IE", "bullets": ["Vancomycin + Ceftriaxone empiric"]},
+            {"number": "2", "title": "Prosthetic Valve IE", "bullets": ["Vancomycin + Gentamicin + Rifampin"]},
+        ],
+        "safety_gate": {"heading": "SAFETY GATE", "left_items": ["Draw 3 blood culture sets before antibiotics"], "right_items": ["Monitor vancomycin troughs"]},
+    }))
+    r_p = doc.post("/api/summary-poster", json={
+        "book": "col:public:Harrison's Principles of Internal Medicine",
+        "topic": "Infective endocarditis",
+        "lang": "en",
+    })
+    assert r_p.status_code == 200, r_p.get_json()
+    assert r_p.get_json()["poster"]["title"] == "Infective Endocarditis Algorithm"
+
+    # 3. Verify Section Hub & Direct Algorithm Poster button exist in HTML
+    html = doc.get("/").get_data(as_text=True)
+    for elem in ("sectionHubPage", "sectionHubGrid", "directAlgoPosterBtn", "hub-grid"):
+        assert elem in html, f"Missing element: {elem}"
+
+
+
