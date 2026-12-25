@@ -559,7 +559,7 @@
   // =========================================================================
   // 4. Shared Multi-Reference Checklist Helper (Compare, MCQ, OSCE)
   // =========================================================================
-  const pickerSets = { compare: new Set(), mcq: new Set(), osce: new Set() };
+  const pickerSets = { compare: new Set(), consensus: new Set(), mcq: new Set(), osce: new Set() };
   function renderRefChecklist(containerId, key) {
     const box = $(containerId);
     if (!box) return;
@@ -1309,6 +1309,208 @@
   }
 
   // =========================================================================
+  // 11. Multi-Agent Second Opinion / Consensus Deep Medical Summary (LTR)
+  // =========================================================================
+  const selectedConsensusAgents = new Set(["gemini", "openai", "claude"]);
+  function renderConsensusAgents() {
+    const box = $("consensusAgentsBox");
+    if (!box) return;
+    box.replaceChildren();
+    const configured = (window.aiProviders || []).map((p) => p.id);
+    const catalog = [
+      ["gemini", "Gemini"],
+      ["openai", "ChatGPT (OpenAI)"],
+      ["claude", "Claude (Anthropic)"],
+    ];
+    for (const [id, name] of catalog) {
+      const isAvail = configured.includes(id);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "exam-chip" + (isAvail && selectedConsensusAgents.has(id) ? " active" : "");
+      btn.disabled = !isAvail;
+      btn.textContent = isAvail ? `✓ ${name}` : `${name} (${tr("أضف المفتاح", "Add API key")})`;
+      btn.onclick = () => {
+        if (selectedConsensusAgents.has(id)) selectedConsensusAgents.delete(id);
+        else selectedConsensusAgents.add(id);
+        renderConsensusAgents();
+      };
+      box.append(btn);
+    }
+  }
+
+  function renderConsensusSummary(res) {
+    const out = $("consensusOutput");
+    out.replaceChildren();
+    const doc = document.createElement("article");
+    doc.className = "consensus-doc";
+    doc.dir = "ltr";
+
+    const head = document.createElement("div");
+    head.className = "cons-header";
+    const topRow = document.createElement("div");
+    topRow.style.cssText = "display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap";
+    const hWrap = document.createElement("div");
+    const h1 = document.createElement("h1");
+    h1.textContent = res.title || res.topic || "Deep Medical Consensus Summary";
+    hWrap.append(h1);
+    if (res.subtitle) {
+      const sub = document.createElement("p");
+      sub.className = "cons-sub";
+      sub.textContent = res.subtitle;
+      hWrap.append(sub);
+    }
+    const toolbar = document.createElement("div");
+    toolbar.className = "report-toolbar";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.textContent = "Copy Summary";
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(doc.innerText);
+        copyBtn.textContent = "Copied ✓";
+        setTimeout(() => { copyBtn.textContent = "Copy Summary"; }, 2000);
+      } catch {}
+    };
+    const printBtn = document.createElement("button");
+    printBtn.type = "button";
+    printBtn.className = "secondary";
+    printBtn.textContent = "Print / PDF";
+    printBtn.onclick = () => window.print();
+    toolbar.append(copyBtn, printBtn);
+    topRow.append(hWrap, toolbar);
+    head.append(topRow);
+
+    const agentsRow = document.createElement("div");
+    agentsRow.className = "cons-agents";
+    const modePill = document.createElement("span");
+    modePill.className = "cons-agent-pill";
+    modePill.textContent = res.consensus_mode === "multi_provider" ? "Multi-AI Consensus" : "3-Specialist Consensus";
+    agentsRow.append(modePill);
+    for (const ag of res.agents_used || []) {
+      const p = document.createElement("span");
+      p.className = "cons-agent-pill";
+      p.textContent = "✦ " + ag;
+      agentsRow.append(p);
+    }
+    head.append(agentsRow);
+    doc.append(head);
+
+    if (res.executive_summary) {
+      const exec = document.createElement("div");
+      exec.className = "cons-exec";
+      const st = document.createElement("strong");
+      st.textContent = "Executive Clinical Summary: ";
+      exec.append(st, document.createTextNode(res.executive_summary));
+      doc.append(exec);
+    }
+
+    for (const sec of res.sections || []) {
+      const secEl = document.createElement("section");
+      secEl.className = "cons-section";
+      const h2 = document.createElement("h2");
+      h2.className = "cons-h2";
+      h2.textContent = sec.heading;
+      secEl.append(h2);
+
+      for (const sub of sec.subheadings || []) {
+        const subBox = document.createElement("div");
+        subBox.className = "cons-subblock";
+        if (sub.title) {
+          const h3 = document.createElement("h3");
+          h3.className = "cons-h3";
+          h3.textContent = sub.title;
+          subBox.append(h3);
+        }
+        if (sub.bullets?.length) {
+          const ul = document.createElement("ul");
+          for (const b of sub.bullets) {
+            const li = document.createElement("li");
+            li.textContent = b;
+            ul.append(li);
+          }
+          subBox.append(ul);
+        }
+        if (sub.pearl) {
+          const pearl = document.createElement("div");
+          pearl.className = "cons-pearl";
+          pearl.textContent = "Clinical Pearl: " + sub.pearl;
+          subBox.append(pearl);
+        }
+        if (sub.citation) {
+          const cite = document.createElement("div");
+          cite.className = "cons-cite";
+          cite.textContent = "Source: " + sub.citation;
+          subBox.append(cite);
+        }
+        secEl.append(subBox);
+      }
+      doc.append(secEl);
+    }
+
+    if (res.consensus_points?.length || res.second_opinion_notes?.length) {
+      const grid = document.createElement("div");
+      grid.className = "cons-grid-2";
+      if (res.consensus_points?.length) {
+        const ag = document.createElement("div");
+        ag.className = "cons-agree";
+        const h3 = document.createElement("h3");
+        h3.textContent = "✓ High-Confidence Consensus Points";
+        const ul = document.createElement("ul");
+        for (const p of res.consensus_points) {
+          const li = document.createElement("li");
+          li.textContent = p;
+          ul.append(li);
+        }
+        ag.append(h3, ul);
+        grid.append(ag);
+      }
+      if (res.second_opinion_notes?.length) {
+        const nt = document.createElement("div");
+        nt.className = "cons-notes";
+        const h3 = document.createElement("h3");
+        h3.textContent = "⚖ Second-Opinion Caveats & Pitfalls";
+        const ul = document.createElement("ul");
+        for (const p of res.second_opinion_notes) {
+          const li = document.createElement("li");
+          li.textContent = p;
+          ul.append(li);
+        }
+        nt.append(h3, ul);
+        grid.append(nt);
+      }
+      doc.append(grid);
+    }
+
+    out.append(doc);
+  }
+
+  function initConsensus() {
+    const btn = $("consensusRunBtn");
+    if (!btn) return;
+    btn.onclick = A().run(async () => {
+      const ids = Array.from(pickerSets.consensus);
+      const topic = $("consensusTopic").value.trim();
+      if (!ids.length) throw Error(tr("اختر مرجعاً واحداً على الأقل.", "Select at least one reference."));
+      if (!topic) throw Error(tr("أدخل الموضوع الطبي.", "Enter a medical topic."));
+      btn.disabled = true;
+      $("status").textContent = tr("جارٍ استشارة الوكلاء وإعداد الملخص الطبي العميق والمنظّم...", "Running Multi-Agent Second Opinion Consensus...");
+      try {
+        const res = await A().api("/api/consensus-summary", "POST", {
+          books: ids,
+          topic,
+          agents: Array.from(selectedConsensusAgents),
+          lang: $("consensusLang").value,
+        });
+        renderConsensusSummary(res);
+        $("consensusOutput").scrollIntoView({ behavior: "smooth", block: "start" });
+        $("status").textContent = "";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  // =========================================================================
   // Bootstrap & Hooks
   // =========================================================================
   let initialized = false;
@@ -1317,6 +1519,7 @@
     initialized = true;
     initVoiceDictation();
     initCompare();
+    initConsensus();
     initMcqGenerator();
     initOsce();
     initExamsAndFeedback();
@@ -1330,18 +1533,25 @@
     openQuestionFeedback,
     onReady: () => {
       bootstrap();
+      renderConsensusAgents();
       renderRefChecklist("compareRefList", "compare");
+      renderRefChecklist("consensusRefList", "consensus");
       renderRefChecklist("mcqRefList", "mcq");
       renderRefChecklist("osceRefList", "osce");
     },
     onBooksLoaded: () => {
       renderRefChecklist("compareRefList", "compare");
+      renderRefChecklist("consensusRefList", "consensus");
       renderRefChecklist("mcqRefList", "mcq");
       renderRefChecklist("osceRefList", "osce");
     },
     onModeChange: (m) => {
       bootstrap();
       if (m === "compare") renderRefChecklist("compareRefList", "compare");
+      if (m === "consensus") {
+        renderConsensusAgents();
+        renderRefChecklist("consensusRefList", "consensus");
+      }
       if (m === "mcq") renderRefChecklist("mcqRefList", "mcq");
       if (m === "osce") renderRefChecklist("osceRefList", "osce");
       if (m === "calculators") renderCalculators();

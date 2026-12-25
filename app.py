@@ -817,8 +817,59 @@ def embed(texts: list[str], query: bool = False) -> list[np.ndarray]:
     return vectors
 
 
-def generate(prompt: str, payload: str, board=False) -> str:
-    if provider() == "openai":
+def available_ai_providers() -> list[dict]:
+    """Return configured AI providers (Gemini, ChatGPT/OpenAI, Claude/Anthropic)."""
+    out = []
+    g_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if g_key and not g_key.startswith(("Bearer ", "ya29.")):
+        out.append({"id": "gemini", "name": "Gemini", "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")})
+    if os.getenv("OPENAI_API_KEY", "").strip():
+        out.append({"id": "openai", "name": "ChatGPT (OpenAI)", "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini")})
+    if os.getenv("ANTHROPIC_API_KEY", "").strip():
+        out.append({"id": "claude", "name": "Claude (Anthropic)", "model": os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-latest")})
+    return out
+
+
+def claude_request(prompt: str, payload: str, board: bool = False) -> str:
+    """Call Anthropic Claude Messages API directly over HTTPS (no extra SDK required)."""
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        raise AIServiceError("ANTHROPIC_API_KEY is not configured in the hosting environment.")
+    model = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-latest").strip()
+    body = {
+        "model": model,
+        "max_tokens": 7200 if board else 3000,
+        "system": prompt + "\nReturn ONLY valid JSON with no markdown fences.",
+        "messages": [{"role": "user", "content": payload}],
+    }
+    req = Request(
+        "https://api.anthropic.com/v1/messages",
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=45) as response:
+            data = json.load(response)
+    except HTTPError as exc:
+        code = exc.code
+        exc.close()
+        raise AIServiceError(f"Claude HTTP {code} — تعذّر الاتصال بخدمة Claude.") from None
+    except (URLError, TimeoutError, OSError, ValueError):
+        raise AIServiceError("تعذّر الاتصال بخدمة Claude. حاول لاحقاً.") from None
+    blocks = data.get("content") or []
+    text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+    if not text:
+        raise AIServiceError("Claude returned an empty response.")
+    return text
+
+
+def _call_single_provider(prov: str, prompt: str, payload: str, board: bool = False) -> str:
+    if prov == "openai":
         response = openai_client().chat.completions.create(
             model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
             messages=[{"role": "system", "content": prompt}, {"role": "user", "content": payload}],
@@ -827,8 +878,10 @@ def generate(prompt: str, payload: str, board=False) -> str:
         )
         content = response.choices[0].message.content
         if not content:
-            raise AIServiceError("The AI provider returned an empty response.")
+            raise AIServiceError("OpenAI returned an empty response.")
         return content
+    if prov == "claude":
+        return claude_request(prompt, payload, board=board)
     response = gemini_request(
         os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         "generateContent",
@@ -846,6 +899,26 @@ def generate(prompt: str, payload: str, board=False) -> str:
     if not text:
         raise AIServiceError("The AI provider returned an empty response.")
     return text
+
+
+def generate(prompt: str, payload: str, board=False, preferred: str | None = None, allow_fallback: bool = True) -> str:
+    primary = (preferred or "").strip().lower()
+    if primary not in {"gemini", "openai", "claude"}:
+        primary = provider()
+    order = [primary]
+    if allow_fallback:
+        for avail in available_ai_providers():
+            if avail["id"] not in order:
+                order.append(avail["id"])
+    last_err = None
+    for prov in order:
+        try:
+            return _call_single_provider(prov, prompt, payload, board=board)
+        except AIServiceError as exc:
+            last_err = exc
+            if not allow_fallback:
+                raise
+    raise last_err or AIServiceError("No AI provider is configured.")
 
 
 # Registered via register_banks in app.py. Only authenticated users can read approved entries.
@@ -1986,6 +2059,32 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 .chat-form button{min-height:38px;padding:7px 13px}
 #feedbackModal{position:fixed;inset:0;z-index:95;background:#00000066;display:grid;place-items:center;padding:16px}
 .modal-card{width:min(480px,100%);background:var(--panel);border-radius:18px;padding:18px;box-shadow:0 20px 50px #00000044}
+.consensus-doc{direction:ltr;text-align:left;margin-top:16px;padding:22px 24px;border-radius:18px;border:1.5px solid var(--line);background:var(--panel);box-shadow:var(--shadow);line-height:1.7}
+.cons-header{border-bottom:2px solid #0b354d;padding-bottom:14px;margin-bottom:16px}
+.cons-header h1{margin:0 0 6px;font-size:22px;color:#0b354d;line-height:1.3}
+.dark .cons-header h1{color:#9cf0e2}
+.cons-sub{margin:0 0 10px;font-size:14px;color:var(--muted)}
+.cons-agents{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.cons-agent-pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:#e0f5ee;color:#0a6359;border:1px solid #0a8b8444}
+.dark .cons-agent-pill{background:#163f3b;color:#9cf0e2}
+.cons-exec{padding:14px 16px;border-radius:12px;background:#eef7f8;border-left:4px solid #0b354d;margin:14px 0 20px;font-size:14.5px}
+.dark .cons-exec{background:#122e3a;border-left-color:#0a8b84}
+.cons-section{margin-top:22px}
+.cons-h2{margin:0 0 12px;padding:8px 14px;border-radius:10px;background:linear-gradient(90deg,#0b354d,#0a7670);color:#fff;font-size:16.5px;font-weight:800;letter-spacing:.2px}
+.cons-subblock{margin:12px 0 16px;padding-left:14px;border-left:3px solid #0a8b84}
+.cons-h3{margin:0 0 8px;font-size:15px;font-weight:800;color:#0a6e68;border-bottom:1px dashed var(--line);padding-bottom:4px}
+.dark .cons-h3{color:#79e0ce}
+.cons-subblock ul{margin:0 0 8px;padding-left:20px;font-size:14px}
+.cons-subblock li{margin-bottom:6px}
+.cons-pearl{padding:8px 12px;border-radius:9px;background:#f3f0ff;border-left:3px solid #6c5ce7;font-size:13px;margin:6px 0 8px}
+.dark .cons-pearl{background:#231c42;color:#dcd6ff}
+.cons-cite{font-size:12px;color:var(--muted)}
+.cons-grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:20px}
+.cons-agree{padding:14px;border-radius:12px;background:#ecfdf5;border:1px solid #10b98166}
+.dark .cons-agree{background:#0f3328}
+.cons-notes{padding:14px;border-radius:12px;background:#fffbeb;border:1px solid #f59e0b66}
+.dark .cons-notes{background:#3a2a0d}
+.cons-agree h3,.cons-notes h3{margin:0 0 8px;font-size:14.5px}
 </style></head>
 <body>
 <header><div class="brand"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
@@ -2259,6 +2358,17 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
 </div>
 <button type="button" id="compareRunBtn" style="margin-top:10px" data-ar="مقارنة المراجع وجهاً لوجه" data-en="Compare References Side-by-Side">مقارنة المراجع وجهاً لوجه</button>
 <div id="compareOutput" aria-live="polite" style="margin-top:14px"></div>
+</div>
+<div id="consensusPage" class="hidden">
+<p class="muted" data-ar="الرأي الثاني وإجماع الوكلاء (Gemini + ChatGPT + Claude): يجمع آراء الوكلاء المفعّلة لإخراج ملخص طبي عميق ومنظّم من اليسار لليمين (LTR) يميّز بوضوح بين العناوين الرئيسية والفرعية وموثّق من مراجعك." data-en="Multi-Agent Second Opinion Consensus (Gemini + ChatGPT + Claude): synthesizes a deep, structured LTR medical summary with distinct Main Headings (H2) and Subheadings (H3) grounded in your references."></p>
+<div id="consensusAgentsBox" class="exam-chips"></div>
+<div id="consensusRefList" class="ref-checklist" style="margin-bottom:10px"></div>
+<div class="clinical-grid">
+<div class="field"><label for="consensusTopic" data-ar="الموضوع الطبي للتلخيص العميق" data-en="Medical topic for deep consensus summary"></label><input id="consensusTopic" maxlength="500" dir="ltr" placeholder="e.g. Management of Acute Decompensated Heart Failure"></div>
+<div class="field"><label for="consensusLang" data-ar="لغة الملخص (الكتابة من اليسار LTR)" data-en="Summary language (Left-to-Right LTR)"></label><select id="consensusLang"><option value="en" selected>English (Academic Board LTR)</option><option value="ar">العربية مع المصطلحات الطبية (LTR)</option></select></div>
+</div>
+<button type="button" id="consensusRunBtn" style="margin-top:10px" data-ar="إنشاء ملخص إجماع الوكلاء العميق" data-en="Generate Multi-Agent Consensus Summary">إنشاء ملخص إجماع الوكلاء العميق</button>
+<div id="consensusOutput" aria-live="polite"></div>
 </div>
 <div id="mcqPage" class="hidden">
 <div class="sub-tabs">
@@ -2779,6 +2889,12 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       "M4 5h7v14H4zM13 5h7v14h-7zM11 12h2",
     ],
     [
+      "consensus",
+      "إجماع الوكلاء (الرأي الثاني)",
+      "Multi-Agent Consensus",
+      "M12 3l8 4-8 4-8-4 8-4zM4 12l8 4 8-4M4 17l8 4 8-4",
+    ],
+    [
       "mcq",
       "مولّد أسئلة وAnki",
       "Board MCQs & Anki",
@@ -2840,7 +2956,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
       en +
       "</small>";
     b.onclick = () => openTool(id);
-    (["ask", "clinical", "summary", "slides", "compare", "mcq", "osce", "calculators"].includes(id)
+    (["ask", "clinical", "summary", "slides", "compare", "consensus", "mcq", "osce", "calculators"].includes(id)
       ? $("tools")
       : $("resources")
     ).append(b);
@@ -2872,7 +2988,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     $("locate").classList.toggle("hidden", !canLocate);
   }
   $("books").onchange = () => { $("pdfPages").value=""; selected(); };
-  const PRO_TOOLS = new Set(["clinical", "summary", "slides", "compare", "mcq", "osce", "banks"]);
+  const PRO_TOOLS = new Set(["clinical", "summary", "slides", "compare", "consensus", "mcq", "osce", "banks"]);
   let authMode = "login",
     allUsers = [];
   function proUpgradeMessage(featureAr, featureEn) {
@@ -3252,6 +3368,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
     $("adminPage").classList.toggle("hidden", mode !== "admin");
     $("clinicalPage").classList.toggle("hidden", mode !== "clinical");
     $("comparePage").classList.toggle("hidden", mode !== "compare");
+    $("consensusPage").classList.toggle("hidden", mode !== "consensus");
     $("mcqPage").classList.toggle("hidden", mode !== "mcq");
     $("oscePage").classList.toggle("hidden", mode !== "osce");
     $("calculatorsPage").classList.toggle("hidden", mode !== "calculators");
@@ -4143,6 +4260,7 @@ nav .tool .lock-tag{position:absolute;top:9px;inset-inline-end:9px;padding:2px 7
   async function start() {
     const config = await api("/api/config");
     window.allowRegistration = !!config.allow_registration;
+    window.aiProviders = config.ai_providers || [];
     if (window.allowRegistration) {
       $("authTabs").classList.remove("hidden");
       setAuthMode("login");
@@ -4195,6 +4313,7 @@ def config():
         allow_registration=is_registration_enabled(),
         billing_enabled=False,
         medical_education_only=True,
+        ai_providers=available_ai_providers(),
         supported_extensions=sorted(SUPPORTED_EXTENSIONS.keys()),
         storage_backend=storage.status()["backend"],
         roles=list(VALID_ROLES),
@@ -5689,6 +5808,8 @@ register_v1_features(
     db_fn=lambda: db(),
     require_auth=require_auth,
     generate_fn=lambda *a, **kw: generate(*a, **kw),
+    call_provider_fn=lambda prov, prompt, payload, board=False: _call_single_provider(prov, prompt, payload, board=board),
+    available_providers_fn=available_ai_providers,
     gemini_request_fn=lambda *a, **kw: gemini_request(*a, **kw),
     retrieve_fn=lambda *a, **kw: retrieve(*a, **kw),
     get_accessible_book_fn=lambda *a, **kw: get_accessible_book(*a, **kw),

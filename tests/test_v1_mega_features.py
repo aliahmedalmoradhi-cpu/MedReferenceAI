@@ -572,7 +572,8 @@ def test_home_html_and_v1_static_js_served(v1_env):
     for marker in (
         'id="examCatArab"', 'id="examCatYemeni"', 'id="examCatBanks"',
         'id="smartExamImportForm"', 'id="voiceDictateBtn"', 'id="clinicalTrends"',
-        'id="comparePage"', 'id="mcqPage"', 'id="oscePage"', 'id="calculatorsPage"',
+        'id="comparePage"', 'id="consensusPage"', 'id="consensusAgentsBox"', 'id="consensusRunBtn"',
+        'id="mcqPage"', 'id="oscePage"', 'id="calculatorsPage"',
         'id="chatFab"', 'id="chatDrawer"', 'id="feedbackModal"',
         'id="admTabAnalytics"', 'id="admTabFeedback"', 'id="admTabSupport"',
         '/static/v1_features.js',
@@ -581,4 +582,93 @@ def test_home_html_and_v1_static_js_served(v1_env):
 
     js_resp = c.get("/static/v1_features.js")
     assert js_resp.status_code == 200
-    assert "downloadPosterPng" in js_resp.get_data(as_text=True)
+    js_text = js_resp.get_data(as_text=True)
+    assert "downloadPosterPng" in js_text
+    assert "renderConsensusSummary" in js_text
+
+
+def test_multi_agent_consensus_summary_ltr_and_providers(v1_env, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-openai-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-claude-key")
+
+    admin = v1_env["login"]("admin@medref.test", "AdminPassword123!")
+    cfg = admin.get("/api/config").get_json()
+    prov_ids = {p["id"] for p in cfg["ai_providers"]}
+    assert prov_ids == {"gemini", "openai", "claude"}
+
+    b_id = admin.post(
+        "/api/books",
+        data={
+            "title": "Harrison Heart Failure",
+            "scope": "public",
+            "file": (
+                BytesIO(
+                    b"Acute Decompensated Heart Failure: Intravenous loop diuretics (furosemide) are first-line for congestion. "
+                    b"Monitor renal function, potassium, and urine output closely. Vasodilators may be added if SBP > 110 mmHg."
+                ),
+                "harrison_hf.txt",
+            ),
+        },
+        content_type="multipart/form-data",
+    ).get_json()["book_id"]
+
+    called_providers = []
+
+    def fake_single(prov, prompt, payload, board=False):
+        called_providers.append(prov)
+        return json.dumps({
+            "key_findings": [f"{prov} confirmed IV furosemide first-line"],
+            "management_priorities": ["Monitor K+ and urine output"],
+            "pitfalls_and_caveats": ["Avoid vasodilators if hypotensive"],
+        })
+
+    def fake_synth(prompt, payload, board=False):
+        return json.dumps({
+            "title": "Acute Decompensated Heart Failure: Deep Clinical Summary",
+            "subtitle": "Multi-Agent Second Opinion Consensus",
+            "executive_summary": "IV loop diuretics are first-line for decongestion with close electrolyte and renal monitoring.",
+            "sections": [
+                {
+                    "heading": "1. Definitive Pharmacologic Management",
+                    "subheadings": [
+                        {
+                            "title": "First-Line Decongestion",
+                            "bullets": ["Intravenous loop diuretics (furosemide) are first-line for congestion."],
+                            "pearl": "Track hourly urine output and serum K+ to avoid diuretic-induced hypokalemia.",
+                            "source": 1,
+                            "quote": "Intravenous loop diuretics (furosemide) are first-line for congestion",
+                        },
+                        {
+                            "title": "Adjunctive Vasodilators",
+                            "bullets": ["Consider IV vasodilators when systolic blood pressure exceeds 110 mmHg."],
+                            "pearl": "Hold vasodilators if SBP drops below 90 mmHg.",
+                            "source": 1,
+                            "quote": "Vasodilators may be added if SBP > 110 mmHg",
+                        },
+                    ],
+                }
+            ],
+            "consensus_points": ["All agents agree IV loop diuretics are first-line therapy."],
+            "second_opinion_notes": ["Watch closely for hypotension when adding vasodilators."],
+        })
+
+    monkeypatch.setattr(medref, "_call_single_provider", fake_single)
+    monkeypatch.setattr(medref, "generate", fake_synth)
+
+    doc = v1_env["login"]("pro.doc@medref.test", "ProDoctorPass123!")
+    r = doc.post(
+        "/api/consensus-summary",
+        json={"books": [b_id], "topic": "Acute Decompensated Heart Failure", "agents": ["gemini", "openai", "claude"], "lang": "en"},
+    )
+    assert r.status_code == 200, r.get_json()
+    res = r.get_json()
+    assert res["mode"] == "consensus_summary"
+    assert res["direction"] == "ltr"
+    assert res["consensus_mode"] == "multi_provider"
+    assert set(called_providers) == {"gemini", "openai", "claude"}
+    assert len(res["sections"]) == 1
+    assert len(res["sections"][0]["subheadings"]) == 2
+    assert len(res["consensus_points"]) == 1
+    assert len(res["second_opinion_notes"]) == 1
+
