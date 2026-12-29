@@ -1,17 +1,24 @@
-# MedReference AI — Phase 4 Storage Scaling Plan (10–20 GB → 1 TB+)
+# MedReference AI — Phase 4 Zero-Dollar Scalable Storage Architecture (100 GB Free → 1 TB+)
 
-**Prepared:** 2026-12-29 (Phase 3 / P1 Deliverable — Design & Preparation Only; Zero Paid Services Activated)  
-**Target Capacity:** Initial **10–20 GB**, scaling seamlessly to **50 GB → 100 GB → 500 GB → 1 TB+** without rebuilding the platform or changing URLs.
+**Implemented:** 2026-12-29 (Phase 4 on `dev/phase4-storage-and-scalability` — **\$0.00/month Budget Enforced**)  
+**Verified Free Capacity:** **100 GB** private storage via **Hugging Face Free Private Dataset** (5× the 20 GB target, \$0 egress, no credit card required) + **500 MB** Supabase Free PostgreSQL strictly for structured metadata & FTS search.  
+**1 TB+ Expansion:** Built-in `s3` driver (`Cloudflare R2` / `Backblaze B2` / `AWS S3`) + HF PRO (`1 TB` for \$9/mo) switchable via environment variables with **zero code rewrites**.
 
 ---
 
 ## 1. Core Architecture Principle: Separate Structured Index from Binary Payloads
 
-| Data Tier | Storage Engine | Target Size (Even at 1 TB Total) | Why |
-| --- | --- | --- | --- |
-| **Tier 1 — Hot Structured Data & Text Search** (`users`, `books` metadata + `object_uri`, `chunks.body` + GIN FTS, `bank_items`, `chats`, `usage`, `mcq_reviews`, `app_settings`, `password_resets`, `quota_requests`) | **Supabase PostgreSQL** (unchanged) | **0.5 GB – 6 GB** | Fast ACID queries, instant backups, zero `bytea` bloat; stays within low-cost Postgres tiers even when binary references exceed 1 TB. |
-| **Tier 2 — Binary References & Exam Scans** (raw PDFs, DOCX, medical images, `JSONL.GZ` archives, `bank_scans` WebP) | **Cloudflare R2** (Primary recommendation) or **Backblaze B2** via `StorageBackend` | **10 GB → 1 TB+** | S3-compatible object storage with **\$0 egress** (R2), linear pay-as-you-go cost, and zero Postgres vacuum/bloat penalty. |
-| **Tier 3 — Read-Only Large Clinical Encyclopedias** (e.g., 2 GB+ SQLite dataset: UpToDate, AMBOSS, BMJ, Lexidrug) | **Hugging Face Private Dataset** (`Bashar2584/MedReferenceAI-ClinicalDB`) or **Cloudflare R2** | **2 GB – 50 GB** | Downloaded/synced read-only onto container `/tmp` or queried via chunked shards without ever importing 2 GB of raw blobs into Supabase Postgres. |
+| Data Tier | Storage Engine | Free Capacity (\$0/mo) | Scaling Limit (Zero Rewrite) | Operational Notes |
+| --- | --- | --- | --- | --- |
+| **Tier 1 — Hot Structured Data & Text Search** (`users`, `books` metadata + `gcs_uri`, `chunks.body` + GIN FTS, `bank_items`, `chats`, `usage`, `mcq_reviews`, `app_settings`, `password_resets`, `quota_requests`) | **Supabase Free PostgreSQL** | **500 MB** | 8 GB+ (Supabase Pro when needed) | Zero binary PDFs in DB (`books.pdf = b""`) & `0 B` local `chunks.vec` keep Supabase Free fast and lean for thousands of references. |
+| **Tier 2 — Binary References & Uploads** (PDFs, DOCX, images, `JSONL.GZ`) | **Hugging Face Free Private Dataset** (`STORAGE_BACKEND=hf_dataset`, `HF_STORAGE_REPO`, `HF_TOKEN`) | **100 GB Private** (\$0 egress!) | **1 TB** (HF PRO \$9/mo) or **Unlimited 1 TB+** via `STORAGE_BACKEND=s3` (Cloudflare R2 / Backblaze B2) | 2-level SHA-256 sharding (`blobs/<sha[:2]>/<sha><ext>`) respects HF `<10k files/folder` limit; `MREFZ1` lossless compression + cross-user binary dedup + dedup-safe delete. |
+| **Tier 3 — Large External Clinical Encyclopedias** (UpToDate / AMBOSS / BMJ / Lexidrug 2 GB+ SQLite) | **HF Private Dataset** (`Bashar2584/MedReferenceAI-ClinicalDB`) | Included in **100 GB Free** | 1 TB+ | Never imported into Supabase Postgres; synced read-only. |
+
+> **Verified Hugging Face Hub Free Private Storage Limits (Official Docs, Dec 2026):**
+> - Account Private Storage Quota: **100 GB** (Free) | **1 TB** (PRO \$9/mo) | **\$18/TB/mo** overage on paid plans.
+> - Per-folder recommendation: `< 10,000` entries (handled automatically by 2-level hex sharding: up to 2.56M blobs).
+> - Per-repo recommendation: `< 100,000` files; max single file: `200 GB` recommended (`500 GB` hard cap).
+> - Note: Deleting files on HF Hub removes pointers immediately; reclaiming LFS history space periodically uses `super_squash_history` (quota reflects within 36h).
 
 ---
 

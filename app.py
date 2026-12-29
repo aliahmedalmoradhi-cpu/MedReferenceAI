@@ -1140,15 +1140,44 @@ def embed(texts: list[str], query: bool = False) -> list[np.ndarray]:
     return vectors
 
 
+def is_free_tier_ai_only(conn=None) -> bool:
+    """Return True when the platform enforces $0 Gemini-Free-Tier-only operation (no paid OpenAI/Claude calls)."""
+    try:
+        if conn is not None:
+            row = conn.execute("SELECT value FROM app_settings WHERE key=%s", ("ai_free_tier_only",)).fetchone()
+        else:
+            with db() as c:
+                row = c.execute("SELECT value FROM app_settings WHERE key=%s", ("ai_free_tier_only",)).fetchone()
+        if row is not None and str(row["value"]).strip() in {"0", "1"}:
+            return str(row["value"]).strip() == "1"
+    except Exception:
+        pass
+    return os.getenv("AI_FREE_TIER_ONLY", "0").strip() == "1"
+
+
+def openai_ready_status() -> dict:
+    """Report future OpenAI readiness without ever making a paid API call or leaking keys."""
+    key_set = bool(os.getenv("OPENAI_API_KEY", "").strip())
+    free_only = is_free_tier_ai_only()
+    return {
+        "sdk_installed": OpenAI is not None,
+        "model": get_ai_model("openai_model"),
+        "key_configured": key_set,
+        "active": key_set and not free_only,
+        "blocked_by_free_tier_guard": free_only,
+    }
+
+
 def available_ai_providers() -> list[dict]:
-    """Return configured AI providers (Gemini, ChatGPT/OpenAI, Claude/Anthropic)."""
+    """Return configured AI providers (restricted strictly to Gemini when AI_FREE_TIER_ONLY=1)."""
     out = []
+    free_only = is_free_tier_ai_only()
     g_key = os.getenv("GEMINI_API_KEY", "").strip()
     if g_key and not g_key.startswith(("Bearer ", "ya29.")):
         out.append({"id": "gemini", "name": "Gemini", "model": get_ai_model("gemini_model")})
-    if os.getenv("OPENAI_API_KEY", "").strip():
+    if not free_only and os.getenv("OPENAI_API_KEY", "").strip():
         out.append({"id": "openai", "name": "ChatGPT (OpenAI)", "model": get_ai_model("openai_model")})
-    if os.getenv("ANTHROPIC_API_KEY", "").strip():
+    if not free_only and os.getenv("ANTHROPIC_API_KEY", "").strip():
         out.append({"id": "claude", "name": "Claude (Anthropic)", "model": get_ai_model("claude_model")})
     return out
 
@@ -1231,6 +1260,10 @@ def claude_request(prompt: str, payload: str, board: bool = False) -> str:
 
 
 def _call_single_provider(prov: str, prompt: str, payload: str, board: bool = False) -> str:
+    if prov in ("openai", "claude") and is_free_tier_ai_only():
+        raise AIServiceError(
+            "وضع الحصة المجانية (Gemini Free Tier) مفعّل حالياً؛ مزوّدات الذكاء الاصطناعي المدفوعة معطّلة لحماية الميزانية. / Paid AI providers are disabled while AI_FREE_TIER_ONLY is active."
+        )
     if prov == "openai":
         response = openai_client().chat.completions.create(
             model=get_ai_model("openai_model"),
@@ -2825,6 +2858,13 @@ button,a,select,input,summary{touch-action:manipulation}
 <button type="button" id="saveAiModelsBtn" class="secondary" data-ar="حفظ أسماء النماذج" data-en="Save AI Model Names">حفظ أسماء النماذج</button>
 </div>
 </details>
+<details id="adminStorageDetails" style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+<summary style="cursor:pointer;font-weight:700" data-ar="مراقبة التخزين والسعة (للمشرف فقط)" data-en="Storage &amp; Capacity Monitor (Admin Only)">مراقبة التخزين والسعة (للمشرف فقط)</summary>
+<div id="adminStorageBox" class="stack" style="margin-top:10px;font-size:13px">
+<div class="muted" data-ar="اضغط تحديث لعرض استهلاك قاعدة البيانات والتخزين الخارجي." data-en="Click Refresh to inspect database and external storage capacity.">اضغط تحديث لعرض استهلاك قاعدة البيانات والتخزين الخارجي.</div>
+</div>
+<button type="button" id="refreshStorageStatsBtn" class="secondary" style="margin-top:8px" data-ar="تحديث إحصائيات التخزين" data-en="Refresh Storage Stats">تحديث إحصائيات التخزين</button>
+</details>
 <div style="margin-top:12px"><input id="userSearch" type="search" aria-label="Search users" placeholder="ابحث ببريد المستخدم لتفعيل Pro · Search user email"></div>
 <div id="usersList" style="margin-top:8px"></div>
 <hr>
@@ -3884,6 +3924,51 @@ button,a,select,input,summary{touch-action:manipulation}
       $("status").textContent = tr("تم حفظ إعدادات نماذج الذكاء الاصطناعي بنجاح.", "AI model settings saved.");
     });
   }
+  async function loadStorageStats() {
+    const box = $("adminStorageBox");
+    if (!box || !meUser?.admin) return;
+    const fmt = (b) => {
+      const n = Number(b || 0);
+      if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+      if (n >= 1048576) return (n / 1048576).toFixed(2) + " MB";
+      return (n / 1024).toFixed(1) + " KB";
+    };
+    const st = await api("/api/admin/storage-stats");
+    const pct = Math.min(100, Math.max(0, Number(st.db_usage_percent || 0)));
+    box.replaceChildren();
+    const mkRow = (lbl, val) => {
+      const d = document.createElement("div");
+      d.style.cssText = "display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)";
+      const s1 = document.createElement("span"); s1.textContent = lbl;
+      const s2 = document.createElement("strong"); s2.dir = "ltr"; s2.textContent = val;
+      d.append(s1, s2);
+      return d;
+    };
+    const barWrap = document.createElement("div");
+    barWrap.style.cssText = "height:8px;background:var(--line);border-radius:99px;overflow:hidden;margin:4px 0 8px";
+    const bar = document.createElement("div");
+    bar.style.cssText = `height:100%;width:${pct}%;background:${pct > 80 ? "#c53030" : "#0d5b56"}`;
+    barWrap.append(bar);
+    box.append(
+      mkRow(tr("محرك التخزين النشط", "Active Storage Backend"), `${st.storage_backend}${st.storage_target ? " (" + st.storage_target + ")" : ""}`),
+      mkRow(tr("سعة التخزين المتاحة (مجاني/قابل للتوسع)", "Storage Capacity"), `${st.external_quota_gb} GB${st.scalable_to_1tb ? " (→ 1 TB+)" : ""}`),
+      mkRow(tr("استهلاك Supabase DB (حد 500 MB)", "Supabase DB Usage (500 MB limit)"), `${fmt(st.db_bytes)} (${pct}%)`),
+      barWrap,
+      mkRow(tr("المراجع (خارجي / داخل DB)", "References (External / DB)"), `${st.total_books} (${st.external_books} / ${st.postgres_books})`),
+      mkRow(tr("حجم ملفات books.pdf داخل DB", "In-DB books.pdf"), fmt(st.books_pdf_bytes)),
+      mkRow(tr("المقاطع المفهرسة (نص / متجهات)", "Chunks (Text / Vec)"), `${st.total_chunks} (${fmt(st.chunks_body_bytes)} / ${fmt(st.chunks_vec_bytes)})`),
+      mkRow(tr("صور بنوك الأسئلة", "Bank Scans"), `${st.total_scans} (${fmt(st.scans_img_bytes)})`),
+      mkRow(tr("ملفات مكررة عبر المكتبات", "Duplicate Digest Groups"), String(st.duplicate_digest_groups || 0)),
+    );
+  }
+  if ($("refreshStorageStatsBtn")) {
+    $("refreshStorageStatsBtn").onclick = run(loadStorageStats);
+  }
+  if ($("adminStorageDetails")) {
+    $("adminStorageDetails").ontoggle = () => {
+      if ($("adminStorageDetails").open) run(loadStorageStats)();
+    };
+  }
   const selectedSlideBookIds = new Set();
   function updateSlideRefCount() {
     const el = $("slideRefCount");
@@ -4342,14 +4427,62 @@ button,a,select,input,summary{touch-action:manipulation}
               "Uploading & processing file " + (i + 1) + " of " + files.length + " (" + fileObj.name + ")..."
             )
           : text[lang].working;
-        const fd = new FormData();
-        fd.append("file", fileObj);
-        fd.set("ocr", ocrFlag);
-        if (baseTitle) {
-          fd.set("title", files.length > 1 ? baseTitle + " (" + (i + 1) + ")" : baseTitle);
+        const itemTitle = baseTitle
+          ? (files.length > 1 ? baseTitle + " (" + (i + 1) + ")" : baseTitle)
+          : "";
+        let added;
+        if (fileObj.size > 8 * 1024 * 1024) {
+          const CHUNK_SIZE = 4 * 1024 * 1024;
+          const totalChunks = Math.ceil(fileObj.size / CHUNK_SIZE);
+          let shaHex = "";
+          try {
+            if (crypto?.subtle && fileObj.size <= 150 * 1024 * 1024) {
+              const ab = await fileObj.arrayBuffer();
+              const hashBuf = await crypto.subtle.digest("SHA-256", ab);
+              shaHex = [...new Uint8Array(hashBuf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+            }
+          } catch {}
+          const initRes = await api("/api/uploads/init", "POST", {
+            filename: fileObj.name,
+            title: itemTitle,
+            scope: scopeVal || undefined,
+            ocr: ocrFlag === "1",
+            total_size: fileObj.size,
+            total_chunks: totalChunks,
+            sha256: shaHex || undefined,
+          });
+          const doneSet = new Set(initRes.received_chunks || []);
+          for (let ci = 0; ci < totalChunks; ci++) {
+            if (doneSet.has(ci)) continue;
+            const pct = Math.round(((ci + 1) / totalChunks) * 100);
+            $("status").textContent = tr(
+              `جاري رفع ${fileObj.name} (${pct}% · جزء ${ci + 1}/${totalChunks})...`,
+              `Uploading ${fileObj.name} (${pct}% · chunk ${ci + 1}/${totalChunks})...`
+            );
+            const slice = fileObj.slice(ci * CHUNK_SIZE, Math.min(fileObj.size, (ci + 1) * CHUNK_SIZE));
+            let sent = false;
+            for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+              const putResp = await fetch(`/api/uploads/${initRes.upload_id}/chunk/${ci}`, {
+                method: "PUT",
+                headers: { "X-CSRFToken": csrf, "Content-Type": "application/octet-stream" },
+                body: slice,
+                credentials: "same-origin",
+              });
+              if (putResp.ok) { sent = true; break; }
+              if (putResp.status === 400 && attempt === 0) { await getCsrf(); continue; }
+              if (attempt === 2) throw Error(tr("فشل رفع جزء من الملف؛ أعد المحاولة لاستكمال الرفع من نفس النقطة.", "Chunk upload failed; retry to resume."));
+            }
+          }
+          $("status").textContent = tr("جاري تجميع وفهرسة الملف...", "Assembling & indexing file...");
+          added = await api(`/api/uploads/${initRes.upload_id}/complete`, "POST", {});
+        } else {
+          const fd = new FormData();
+          fd.append("file", fileObj);
+          fd.set("ocr", ocrFlag);
+          if (itemTitle) fd.set("title", itemTitle);
+          if (scopeVal) fd.set("scope", scopeVal);
+          added = await api("/api/books", "POST", fd);
         }
-        if (scopeVal) fd.set("scope", scopeVal);
-        const added = await api("/api/books", "POST", fd);
         uploaded.push(added);
         totalOcr += Number(added.ocr_pages || 0);
       }
@@ -5046,6 +5179,13 @@ def admin_settings(user_row):
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     ("allow_registration", val),
                 )
+            if "ai_free_tier_only" in data:
+                val = "1" if bool(data["ai_free_tier_only"]) else "0"
+                conn.execute(
+                    "INSERT INTO app_settings(key,value) VALUES(%s,%s) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    ("ai_free_tier_only", val),
+                )
             model_updates = dict(data.get("ai_models")) if isinstance(data.get("ai_models"), dict) else {}
             for k in AI_MODEL_DEFAULTS:
                 if k in data:
@@ -5064,6 +5204,9 @@ def admin_settings(user_row):
                 )
         return jsonify(
             allow_registration=is_registration_enabled(conn),
+            ai_free_tier_only=is_free_tier_ai_only(conn),
+            openai_ready=openai_ready_status(),
+            storage=storage.capacity_details(),
             ai_models=get_all_ai_models(conn),
             configured_providers=[{"id": p["id"], "name": p["name"], "model": p["model"]} for p in available_ai_providers()],
         )
@@ -5420,7 +5563,7 @@ def admin_revoke_user_sessions(user_row, target_id: int):
 @app.get("/api/admin/storage-stats")
 @require_auth(admin=True)
 def admin_storage_stats(user_row):
-    """Read-only PostgreSQL storage diagnostics for capacity planning (Phase 3/4)."""
+    """Read-only PostgreSQL + External Storage diagnostics for capacity planning (Phase 4)."""
     with db() as conn:
         books_stat = conn.execute(
             "SELECT count(*) AS total_books, "
@@ -5441,11 +5584,25 @@ def admin_storage_stats(user_row):
             "SELECT count(*) AS duplicate_groups FROM (SELECT digest FROM books GROUP BY digest HAVING count(*) > 1) d"
         ).fetchone()
         db_size_row = conn.execute("SELECT pg_database_size(current_database()) AS db_bytes").fetchone()
+
+    cap = storage.capacity_details()
+    db_bytes = int((db_size_row or {}).get("db_bytes") or 0)
+    db_free_limit = 500 * 1024 * 1024  # Supabase Free PostgreSQL 500 MB
+    total_books = int((books_stat or {}).get("total_books") or 0)
+    external_books = int((books_stat or {}).get("external_books") or 0)
     return jsonify(
-        storage_backend=storage.status()["backend"],
-        db_bytes=int((db_size_row or {}).get("db_bytes") or 0),
-        total_books=int((books_stat or {}).get("total_books") or 0),
-        external_books=int((books_stat or {}).get("external_books") or 0),
+        storage_backend=cap["backend"],
+        storage_target=cap["target"],
+        external_storage_enabled=cap["external"],
+        external_quota_gb=cap["quota_gb"],
+        external_quota_bytes=cap["quota_bytes"],
+        scalable_to_1tb=cap["scalable_to_1tb"],
+        db_bytes=db_bytes,
+        db_free_limit_bytes=db_free_limit,
+        db_usage_percent=round(min(100.0, (db_bytes / db_free_limit) * 100.0), 2) if db_free_limit else 0.0,
+        total_books=total_books,
+        external_books=external_books,
+        postgres_books=max(0, total_books - external_books),
         books_pdf_bytes=int((books_stat or {}).get("books_pdf_bytes") or 0),
         total_chunks=int((chunks_stat or {}).get("total_chunks") or 0),
         chunks_body_bytes=int((chunks_stat or {}).get("chunks_body_bytes") or 0),
@@ -5486,6 +5643,146 @@ def list_books(user_row):
             }
         )
     return jsonify(out)
+
+
+def _safe_delete_unreferenced_blob(conn, uri: str | None) -> bool:
+    """Delete an external storage object ONLY when zero books rows still reference it."""
+    if not uri:
+        return False
+    still_used = 0
+    try:
+        ref = conn.execute("SELECT count(*) AS n FROM books WHERE gcs_uri=%s", (uri,)).fetchone()
+        still_used = int((ref or {}).get("n") or 0)
+    except AssertionError:
+        still_used = 0
+    if still_used > 0:
+        return False
+    try:
+        return storage.delete_object(uri)
+    except StorageError:
+        app.logger.warning("Failed to delete external storage object")
+        return False
+
+
+def _index_and_store_reference(
+    user_row,
+    *,
+    raw: bytes,
+    clean_name: str,
+    title: str,
+    scope: str,
+    owner_id: int | None,
+    enable_ocr: bool,
+):
+    """Shared indexing + external/dedup storage pipeline for both standard and resumable uploads."""
+    limits = plan_limits(user_row)
+    user_is_pro = limits["is_pro"]
+    digest = hashlib.sha256(raw).hexdigest()
+    owner_key = owner_id or 0
+    with db() as conn:
+        if not user_is_pro and limits["max_private_files"] is not None:
+            current_priv = conn.execute(
+                "SELECT count(*) AS n FROM books WHERE scope='private' AND owner_id=%s",
+                (user_row["id"],),
+            ).fetchone()["n"]
+            if current_priv >= limits["max_private_files"]:
+                return jsonify(
+                    error=f"الباقة المجانية تسمح بـ {limits['max_private_files']} ملفات خاصة فقط. احذف ملفاً أو اطلب من المشرف تفعيل Pro / Free plan allows up to {limits['max_private_files']} private files. Ask admin to activate Pro.",
+                    pro_required=True,
+                ), 403
+        if conn.execute(
+            "SELECT id FROM books WHERE scope=%s AND COALESCE(owner_id,0)=%s AND digest=%s",
+            (scope, owner_key, digest),
+        ).fetchone():
+            return jsonify(error="هذا الملف محفوظ مسبقاً في هذه المكتبة / Already indexed in this library"), 409
+
+    processed = process_uploaded_file(
+        raw,
+        clean_name,
+        gemini_request=_gemini_ocr_request,
+        enable_ocr=enable_ocr,
+    )
+
+    tag = embedding_tag()
+    packed = []
+    if embedding_backend() == "local":
+        # Non-semantic FTS/BM25 mode does not query chunks.vec; avoid 4096-float32 bytea bloat.
+        packed = [(page, section_label, body, b"") for page, section_label, body in processed.passages]
+    else:
+        for start in range(0, len(processed.passages), 48):
+            batch = processed.passages[start : start + 48]
+            vectors = embed([body for _, _, body in batch])
+            packed.extend(
+                (page, section_label, body, zlib.compress(vector.tobytes(), 1))
+                for (page, section_label, body), vector in zip(batch, vectors)
+            )
+
+    db_bytes, storage_uri = storage.save_bytes(
+        raw,
+        scope=scope,
+        owner_id=owner_id,
+        digest=digest,
+        extension=processed.extension,
+        content_type=processed.mime_type,
+    )
+    try:
+        with db() as conn:
+            row = conn.execute(
+                """INSERT INTO books(
+                       title,digest,pdf,pages,owner_id,scope,filename,
+                       file_type,mime_type,gcs_uri,processing_mode,ocr_pages
+                   ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT(scope, COALESCE(owner_id, 0), digest) DO NOTHING RETURNING id""",
+                (
+                    title,
+                    digest,
+                    db_bytes,
+                    processed.pages,
+                    owner_id,
+                    scope,
+                    processed.original_filename,
+                    processed.file_type,
+                    processed.mime_type,
+                    storage_uri,
+                    processed.processing_mode,
+                    processed.ocr_pages,
+                ),
+            ).fetchone()
+            if not row:
+                if storage_uri:
+                    _safe_delete_unreferenced_blob(conn, storage_uri)
+                return jsonify(error="هذا الملف محفوظ مسبقاً في هذه المكتبة / Already indexed in this library"), 409
+            book_id = row["id"]
+            with conn.cursor() as cur, cur.copy(
+                "COPY chunks(book,page,body,vec,embedding_model,section_label) FROM STDIN"
+            ) as writer:
+                for page, section_label, body, vector in packed:
+                    writer.write_row((book_id, page, body, vector, tag, section_label))
+            sync_vectors(conn, tag, book_id)
+    except Exception:
+        if storage_uri:
+            try:
+                with db() as conn_chk:
+                    _safe_delete_unreferenced_blob(conn_chk, storage_uri)
+            except Exception:
+                app.logger.warning("Failed to clean up external object after DB error")
+        raise
+
+    return jsonify(
+        ok=True,
+        book_id=book_id,
+        title=title,
+        filename=processed.original_filename,
+        file_type=processed.file_type,
+        scope=scope,
+        pages=processed.pages,
+        chunks=len(processed.passages),
+        ocr_pages=processed.ocr_pages,
+        ocr_skipped_pages=processed.ocr_skipped_pages,
+        processing_mode=processed.processing_mode,
+        storage_backend=storage.active_backend if storage_uri else "postgres",
+        embedding_mode=embedding_backend(),
+    )
 
 
 @app.post("/api/books")
@@ -5530,7 +5827,136 @@ def upload_reference(user_row):
             ), 403
         return jsonify(error=f"The file is empty or exceeds the {limits['max_upload_mb']} MB limit / الملف فارغ أو يتجاوز الحد المسموح"), 400
 
-    digest = hashlib.sha256(raw).hexdigest()
+    return _index_and_store_reference(
+        user_row,
+        raw=raw,
+        clean_name=clean_name,
+        title=title,
+        scope=scope,
+        owner_id=owner_id,
+        enable_ocr=enable_ocr,
+    )
+
+
+# ----------------------------------------------------------------------
+# Phase 4: Chunked Resumable Large-File Uploads (2 MB-8 MB chunks, up to 200 MB)
+# ----------------------------------------------------------------------
+_UPLOAD_STAGING_ROOT = Path(os.getenv("UPLOAD_STAGING_DIR") or (Path(tempfile.gettempdir()) / "medref-resumable-uploads"))
+_UPLOAD_TTL_SEC = 6 * 3600
+_MAX_CHUNK_BYTES = 10 * 1024 * 1024
+
+
+def _prune_stale_uploads() -> None:
+    try:
+        if not _UPLOAD_STAGING_ROOT.exists():
+            return
+        cutoff = time.time() - _UPLOAD_TTL_SEC
+        for child in _UPLOAD_STAGING_ROOT.iterdir():
+            if not child.is_dir():
+                continue
+            meta_p = child / "meta.json"
+            mtime = meta_p.stat().st_mtime if meta_p.exists() else child.stat().st_mtime
+            if mtime < cutoff:
+                for sub in child.iterdir():
+                    try:
+                        sub.unlink()
+                    except OSError:
+                        pass
+                try:
+                    child.rmdir()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _load_upload_session(upload_id: str, user_row) -> tuple[Path, dict] | tuple[None, None]:
+    if not re.fullmatch(r"[a-f0-9]{16,64}", upload_id or ""):
+        return None, None
+    sdir = _UPLOAD_STAGING_ROOT / upload_id
+    meta_p = sdir / "meta.json"
+    if not meta_p.exists():
+        return None, None
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    except Exception:
+        return None, None
+    if int(meta.get("user_id") or -1) != int(user_row["id"]):
+        return None, None
+    return sdir, meta
+
+
+def _received_chunk_indices(sdir: Path) -> list[int]:
+    indices = []
+    for p in sdir.glob("chunk_*.part"):
+        stem = p.stem.replace("chunk_", "")
+        if stem.isdecimal():
+            indices.append(int(stem))
+    return sorted(indices)
+
+
+def _cleanup_upload_dir(sdir: Path) -> None:
+    for sub in sdir.glob("*"):
+        try:
+            sub.unlink()
+        except OSError:
+            pass
+    try:
+        sdir.rmdir()
+    except OSError:
+        pass
+
+
+@app.post("/api/uploads/init")
+@require_auth()
+def resumable_upload_init(user_row):
+    """Initialize or resume a chunked upload session with instant SHA-256 duplicate check."""
+    _prune_stale_uploads()
+    data = get_json_object()
+    raw_name = str(data.get("filename") or "").strip()
+    if not raw_name:
+        return jsonify(error="أدخل اسم الملف / Enter a filename"), 400
+    clean_name = sanitize_filename(raw_name)
+    try:
+        _, detected_type, _ = detect_file_type(clean_name)
+    except DocumentProcessingError as exc:
+        return jsonify(error=str(exc)), 400
+
+    requested_scope = str(data.get("scope") or "").strip().lower()
+    if is_admin(user_row):
+        scope = requested_scope or "public"
+        if scope not in {"public", "private"}:
+            return jsonify(error="Scope must be public or private"), 400
+        owner_id = None if scope == "public" else user_row["id"]
+    else:
+        if requested_scope == "public":
+            return jsonify(error="Only administrators can upload to the public medical library"), 403
+        scope = "private"
+        owner_id = user_row["id"]
+
+    limits = plan_limits(user_row)
+    user_is_pro = limits["is_pro"]
+    if not user_is_pro and detected_type == "image":
+        return jsonify(error="Medical image OCR requires a Pro account.", pro_required=True), 403
+
+    max_resumable_mb = max(50, min(500, int(os.getenv("MAX_RESUMABLE_UPLOAD_MB", "200")))) if user_is_pro else limits["max_upload_mb"]
+    try:
+        total_size = int(data.get("total_size") or 0)
+        total_chunks = int(data.get("total_chunks") or 0)
+    except (ValueError, TypeError):
+        return jsonify(error="Invalid size or chunk count"), 400
+    if total_size <= 0 or total_size > max_resumable_mb * 1024 * 1024:
+        return jsonify(error=f"حجم الملف يتجاوز الحد المسموح ({max_resumable_mb} MB) / File exceeds {max_resumable_mb} MB limit"), 413
+    if not 1 <= total_chunks <= 200:
+        return jsonify(error="عدد الأجزاء يجب أن يكون بين 1 و200 / total_chunks must be between 1 and 200"), 400
+
+    sha256 = str(data.get("sha256") or "").strip().lower()
+    if sha256 and not re.fullmatch(r"[a-f0-9]{64}", sha256):
+        return jsonify(error="Invalid SHA-256 digest"), 400
+
+    title = str(data.get("title") or "").strip()[:200] or (Path(clean_name).stem.strip()[:200] or clean_name[:200])
+    enable_ocr = user_is_pro and bool(data.get("ocr", True))
+
     owner_key = owner_id or 0
     with db() as conn:
         if not user_is_pro and limits["max_private_files"] is not None:
@@ -5539,103 +5965,137 @@ def upload_reference(user_row):
                 (user_row["id"],),
             ).fetchone()["n"]
             if current_priv >= limits["max_private_files"]:
-                return jsonify(
-                    error=f"الباقة المجانية تسمح بـ {limits['max_private_files']} ملفات خاصة فقط. احذف ملفاً أو اطلب من المشرف تفعيل Pro / Free plan allows up to {limits['max_private_files']} private files. Ask admin to activate Pro.",
-                    pro_required=True,
-                ), 403
-        if conn.execute(
+                return jsonify(error="تم بلوغ حد الملفات الخاصة في الباقة المجانية / Free private file limit reached", pro_required=True), 403
+        if sha256 and conn.execute(
             "SELECT id FROM books WHERE scope=%s AND COALESCE(owner_id,0)=%s AND digest=%s",
-            (scope, owner_key, digest),
+            (scope, owner_key, sha256),
         ).fetchone():
             return jsonify(error="هذا الملف محفوظ مسبقاً في هذه المكتبة / Already indexed in this library"), 409
 
-    processed = process_uploaded_file(
-        raw,
-        clean_name,
-        gemini_request=_gemini_ocr_request,
-        enable_ocr=enable_ocr,
-    )
-
-    tag = embedding_tag()
-    packed = []
-    if embedding_backend() == "local":
-        # Non-semantic FTS/BM25 mode does not query chunks.vec; avoid 4096-float32 bytea bloat.
-        packed = [(page, section_label, body, b"") for page, section_label, body in processed.passages]
+    _UPLOAD_STAGING_ROOT.mkdir(parents=True, exist_ok=True)
+    if sha256:
+        upload_id = hashlib.sha256(f"{user_row['id']}|{scope}|{sha256}|{total_chunks}".encode()).hexdigest()[:32]
     else:
-        for start in range(0, len(processed.passages), 48):
-            batch = processed.passages[start : start + 48]
-            vectors = embed([body for _, _, body in batch])
-            packed.extend(
-                (page, section_label, body, zlib.compress(vector.tobytes(), 1))
-                for (page, section_label, body), vector in zip(batch, vectors)
-            )
-
-    db_bytes, gcs_uri = storage.save_bytes(
-        raw,
-        scope=scope,
-        owner_id=owner_id,
-        digest=digest,
-        extension=processed.extension,
-        content_type=processed.mime_type,
-    )
-    try:
-        # Store the original (in GCS or bytea) and the index atomically.
-        with db() as conn:
-            row = conn.execute(
-                """INSERT INTO books(
-                       title,digest,pdf,pages,owner_id,scope,filename,
-                       file_type,mime_type,gcs_uri,processing_mode,ocr_pages
-                   ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                   ON CONFLICT(scope, COALESCE(owner_id, 0), digest) DO NOTHING RETURNING id""",
-                (
-                    title,
-                    digest,
-                    db_bytes,
-                    processed.pages,
-                    owner_id,
-                    scope,
-                    processed.original_filename,
-                    processed.file_type,
-                    processed.mime_type,
-                    gcs_uri,
-                    processed.processing_mode,
-                    processed.ocr_pages,
-                ),
-            ).fetchone()
-            if not row:
-                if gcs_uri:
-                    storage.delete_object(gcs_uri)
-                return jsonify(error="هذا الملف محفوظ مسبقاً في هذه المكتبة / Already indexed in this library"), 409
-            book_id = row["id"]
-            with conn.cursor() as cur, cur.copy(
-                "COPY chunks(book,page,body,vec,embedding_model,section_label) FROM STDIN"
-            ) as writer:
-                for page, section_label, body, vector in packed:
-                    writer.write_row((book_id, page, body, vector, tag, section_label))
-            sync_vectors(conn, tag, book_id)
-    except Exception:
-        if gcs_uri:
-            try:
-                storage.delete_object(gcs_uri)
-            except StorageError:
-                app.logger.warning("Failed to clean up GCS object after DB error")
-        raise
+        upload_id = secrets.token_hex(16)
+    sdir = _UPLOAD_STAGING_ROOT / upload_id
+    meta_p = sdir / "meta.json"
+    resumed = False
+    if meta_p.exists():
+        received = _received_chunk_indices(sdir)
+        resumed = True
+    else:
+        sdir.mkdir(parents=True, exist_ok=True)
+        meta = {
+            "upload_id": upload_id,
+            "user_id": int(user_row["id"]),
+            "filename": clean_name,
+            "title": title,
+            "scope": scope,
+            "owner_id": owner_id,
+            "total_size": total_size,
+            "total_chunks": total_chunks,
+            "sha256": sha256,
+            "enable_ocr": enable_ocr,
+            "created_at": int(time.time()),
+        }
+        meta_p.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        received = []
 
     return jsonify(
         ok=True,
-        book_id=book_id,
-        title=title,
-        filename=processed.original_filename,
-        file_type=processed.file_type,
-        scope=scope,
-        pages=processed.pages,
-        chunks=len(processed.passages),
-        ocr_pages=processed.ocr_pages,
-        ocr_skipped_pages=processed.ocr_skipped_pages,
-        processing_mode=processed.processing_mode,
-        storage_backend="gcs" if gcs_uri else "postgres",
-        embedding_mode=embedding_backend(),
+        upload_id=upload_id,
+        resumed=resumed,
+        received_chunks=received,
+        total_chunks=total_chunks,
+        max_chunk_bytes=_MAX_CHUNK_BYTES,
     )
+
+
+@app.put("/api/uploads/<upload_id>/chunk/<int:chunk_index>")
+@require_auth()
+def resumable_upload_chunk(user_row, upload_id: str, chunk_index: int):
+    """Upload a single chunk (idempotent overwrite for retries)."""
+    sdir, meta = _load_upload_session(upload_id, user_row)
+    if not sdir or not meta:
+        return jsonify(error="جلسة الرفع غير موجودة أو منتهية / Upload session not found"), 404
+    total_chunks = int(meta["total_chunks"])
+    if not 0 <= chunk_index < total_chunks:
+        return jsonify(error="رقم الجزء غير صالح / Invalid chunk index"), 400
+    chunk_bytes = request.get_data(cache=False)
+    if not chunk_bytes or len(chunk_bytes) > _MAX_CHUNK_BYTES:
+        return jsonify(error="حجم الجزء فارغ أو يتجاوز 10 MB / Empty or oversized chunk"), 400
+    target = sdir / f"chunk_{chunk_index:06d}.part"
+    tmp = sdir / f"chunk_{chunk_index:06d}.tmp"
+    tmp.write_bytes(chunk_bytes)
+    tmp.replace(target)
+    received = _received_chunk_indices(sdir)
+    return jsonify(ok=True, index=chunk_index, received_count=len(received), total_chunks=total_chunks)
+
+
+@app.get("/api/uploads/<upload_id>/status")
+@require_auth()
+def resumable_upload_status(user_row, upload_id: str):
+    sdir, meta = _load_upload_session(upload_id, user_row)
+    if not sdir or not meta:
+        return jsonify(error="Upload session not found"), 404
+    received = _received_chunk_indices(sdir)
+    return jsonify(
+        upload_id=upload_id,
+        filename=meta["filename"],
+        received_chunks=received,
+        received_count=len(received),
+        total_chunks=int(meta["total_chunks"]),
+    )
+
+
+@app.delete("/api/uploads/<upload_id>")
+@require_auth()
+def resumable_upload_cancel(user_row, upload_id: str):
+    sdir, meta = _load_upload_session(upload_id, user_row)
+    if not sdir or not meta:
+        return jsonify(error="Upload session not found"), 404
+    _cleanup_upload_dir(sdir)
+    return jsonify(ok=True)
+
+
+@app.post("/api/uploads/<upload_id>/complete")
+@require_auth()
+def resumable_upload_complete(user_row, upload_id: str):
+    """Assemble uploaded chunks, verify SHA-256 integrity, and index/store via StorageBackend."""
+    sdir, meta = _load_upload_session(upload_id, user_row)
+    if not sdir or not meta:
+        return jsonify(error="جلسة الرفع غير موجودة أو منتهية / Upload session not found"), 404
+    total_chunks = int(meta["total_chunks"])
+    missing = [i for i in range(total_chunks) if not (sdir / f"chunk_{i:06d}.part").exists()]
+    if missing:
+        return jsonify(
+            error="بعض أجزاء الملف مفقودة؛ استكمل الرفع أولاً / Missing chunks; resume upload",
+            missing_chunks=missing[:50],
+        ), 400
+
+    buf = BytesIO()
+    for i in range(total_chunks):
+        buf.write((sdir / f"chunk_{i:06d}.part").read_bytes())
+    raw = buf.getvalue()
+    if len(raw) != int(meta["total_size"]):
+        return jsonify(error="حجم الملف المجمّع لا يطابق الحجم المتوقع / Assembled file size mismatch"), 400
+    expected_sha = meta.get("sha256") or ""
+    if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
+        return jsonify(error="فشل التحقق من سلامة الملف (SHA-256) / Integrity check failed"), 400
+
+    try:
+        resp = _index_and_store_reference(
+            user_row,
+            raw=raw,
+            clean_name=meta["filename"],
+            title=meta["title"],
+            scope=meta["scope"],
+            owner_id=meta["owner_id"],
+            enable_ocr=bool(meta["enable_ocr"]),
+        )
+    finally:
+        _cleanup_upload_dir(sdir)
+    return resp
 
 
 @app.get("/api/books/<int:book_id>/original")
@@ -5671,13 +6131,10 @@ def delete_reference(user_row, book_id: int):
             return jsonify(error="You can only delete your own private files / يمكنك حذف ملفاتك الخاصة فقط"), 403
         conn.execute("DELETE FROM chunks WHERE book=%s", (book_id,))
         cursor = conn.execute("DELETE FROM books WHERE id=%s", (book_id,))
-    if cursor.rowcount == 0:
-        return jsonify(error="Reference not found"), 404
-    if row.get("gcs_uri"):
-        try:
-            storage.delete_object(row["gcs_uri"])
-        except StorageError:
-            app.logger.warning("Failed to delete GCS object for book %s", book_id)
+        if cursor.rowcount == 0:
+            return jsonify(error="Reference not found"), 404
+        if row.get("gcs_uri"):
+            _safe_delete_unreferenced_blob(conn, row["gcs_uri"])
     return jsonify(ok=True)
 
 

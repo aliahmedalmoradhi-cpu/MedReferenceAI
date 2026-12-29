@@ -2,9 +2,23 @@
 
 **Last Updated:** 2026-12-29  
 **Production Branch (Untouched):** `rebuild-v0-2` @ `c9b89ca` (`https://bashar2584-medreferenceai.hf.space/`)  
-**Phase 2 (P0) Checkpoint:** `checkpoint-before-phase3-p1` @ `003aa87`  
-**Active Phase 3 (P1) Branch:** `dev/phase3-p1-performance-accounts`  
-**Current Phase:** Phase 3 — Performance, Multi-Worker Stability, Account Lifecycle & Storage Optimization (**P1**) — **Completed in Isolated Testing; Awaiting User Approval for Deployment / Phase 4**
+**Phase 3 (P1) Checkpoint:** `checkpoint-before-phase4` @ `590eb49`  
+**Active Phase 4 Branch:** `dev/phase4-storage-and-scalability`  
+**Current Phase:** Phase 4 — Zero-Dollar Scalable Storage (`100 GB Free → 1 TB+`), Resumable Uploads, Admin Storage Monitor & Gemini Free-Tier Guard — **Completed in Isolated Testing; Awaiting User Approval for Deployment / Phase 5**
+
+---
+
+## Phase 4 Completion Summary (\$0 Budget Enforced)
+
+| Requirement | Status | Details |
+| --- | --- | --- |
+| 1. Initial 10–20 GB Free Storage (HF Private Dataset Priority) | Done | Verified **100 GB free** private storage on HF Hub (5× target, \$0 egress); implemented `hf_dataset` driver with 2-level SHA-256 sharding (`blobs/<sha[:2]>/<sha><ext>`). |
+| 2. Keep HF Free & Supabase Free | Done | Zero paid services or payment methods added; Supabase stays strictly for structured metadata/FTS (<500 MB). |
+| 3. Separate Reference Blobs from DB + Compression + Dedup | Done | Externalized binaries store `b""` in `books.pdf`, compress via lossless `MREFZ1`, deduplicate via SHA-256 across users/scopes, and protect shared blobs on delete. |
+| 4. Large Resumable Uploads + Admin Storage Monitor | Done | Added `/api/uploads/{init,chunk,status,complete}` (up to 200 MB, automatic resume & client chunking >8 MB) + Admin-only Storage & Capacity Monitor UI. |
+| 5. Future 1 TB+ Scalability (Zero Code Rewrite) | Done | Built-in `s3` driver (`Cloudflare R2` / `Backblaze B2` / `AWS S3`) + HF PRO `1 TB` switchable purely via env vars. |
+| 6–7. Zero Billing + Gemini Free Tier + OpenAI Staged | Done | `AI_FREE_TIER_ONLY=1` default in `Dockerfile` blocks paid OpenAI/Claude calls while staging `openai_ready` in Admin Settings. |
+| 8. Full Tests & Preservation of Data/Features | Done | `59/59` pytest tests pass; inline + static JS + Python + `pip check` clean; zero data migrated. |
 
 ---
 

@@ -1,9 +1,21 @@
-# MedReference AI — Test & Verification Results (Phase 2 P0 + Phase 3 P1)
+# MedReference AI — Test & Verification Results (Phase 2 P0 + Phase 3 P1 + Phase 4)
 
 **Date:** 2026-12-29  
-**Latest Branch Tested:** `dev/phase3-p1-performance-accounts` (branched from `003aa87`)  
+**Latest Branch Tested:** `dev/phase4-storage-and-scalability` (branched from `590eb49`)  
 **Test Runner:** `PYTHONPATH=. /tmp/medref-venv/bin/pytest -q` (Python 3.12.16, pytest 9.2.0)  
 **Test Data Policy:** 100% synthetic test accounts, authorized sample texts, and zero patient-identifiable data (PHI).
+
+---
+
+## Phase 4 Verification Results (\$0 Scalable Storage & Resumable Uploads)
+
+- **Full Pytest Suite:** **`59 / 59 PASSED`** (all 54 P0/P1/v1/integration tests + 5 new Phase 4 tests in `tests/test_phase4_storage.py`).
+- **HF Private Dataset Driver (`test_p4_hf_private_dataset_backend_sharding_compression_and_dedup`):** Verified 100 GB free quota metadata, 2-level SHA-256 sharding (`blobs/<sha[:2]>/<sha><ext>`), `>80%` lossless `MREFZ1` compression before upload, zero duplicate uploads across users (`upload_calls == 1`), `0 B` in Supabase `books.pdf`, and legacy PostgreSQL row readability.
+- **S3 / Cloudflare R2 / Backblaze B2 Driver (`test_p4_s3_r2_backend_1tb_scalability_zero_rewrite`):** Verified 1 TB+ scalability with zero code rewrites, `head_object` dedup, lossless compression, and full round-trip read/delete.
+- **Chunked Resumable Uploads & Dedup-Safe Delete (`test_p4_chunked_resumable_upload_resume_and_dedup_safe_delete`):** Verified 3-chunk upload, simulated disconnect & automatic SHA-256 resume (`received_chunks == [0, 1]`), premature-complete rejection (`400`), full assembly + HF Dataset offload, instant `409` duplicate block at `/init`, and shared-blob preservation when 1 of 2 users deletes their private copy.
+- **Gemini Free-Tier Guard & Staged OpenAI (`test_p4_gemini_free_tier_guard_and_openai_future_readiness`):** Verified `AI_FREE_TIER_ONLY=1` restricts providers to `gemini`, blocks OpenAI/Claude calls with `AIServiceError`, reports `openai_ready` cleanly in `/api/admin/settings`, and is enforced in `Dockerfile`.
+- **Admin Storage Monitor (`test_p4_admin_storage_monitor_ui_and_postgres_stats`):** Verified UI elements and live `/api/admin/storage-stats` capacity payload on real PostgreSQL 16.
+- **Live External HF Hub Upload Test:** Not executed against live HF Hub because `HF_TOKEN` is stored only in Hugging Face Space Secrets (not on this VM); driver verified via faithful `FakeHfApi` double + `huggingface_hub` installed & verified with `pip check`.
 
 ---
 

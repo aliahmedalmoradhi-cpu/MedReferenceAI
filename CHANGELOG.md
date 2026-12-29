@@ -4,6 +4,18 @@ All notable changes to MedReference AI are documented in this file.
 
 ---
 
+## [Unreleased — Phase 4 Zero-Dollar Scalable Storage] (`dev/phase4-storage-and-scalability`) — 2026-12-29
+> **Status:** Tested in isolated environment & local PostgreSQL 16 only. **NOT merged to `rebuild-v0-2` and NOT deployed to Production; zero live data migrated; \$0 budget strictly enforced.**
+
+### Scalable Zero-Dollar Storage (`100 GB Free → 1 TB+`)
+- **Pluggable Multi-Backend `StorageBackend` (`storage_backend.py`, `requirements.txt`):** Added **Hugging Face Free Private Dataset** driver (`hf://datasets/<repo>/<path>`, **100 GB free private storage**, \$0 egress, 2-level SHA-256 sharding `blobs/<sha[:2]>/<sha><ext>`, lossless `MREFZ1` compression, content-addressed deduplication) and **S3-compatible** driver (`s3://<bucket>/<key>` for Cloudflare R2 / Backblaze B2 / AWS S3, ready for **1 TB+** with zero code rewrite), while preserving GCS & legacy PostgreSQL `books.pdf` readability.
+- **Dedup-Safe External Deletion (`app.py`):** Added `_safe_delete_unreferenced_blob()` so deleting a book never deletes a shared content-addressed external blob still referenced by another user/scope.
+- **Chunked Resumable Large-File Uploads (`app.py`):** Added `POST /api/uploads/init`, `PUT /api/uploads/<id>/chunk/<idx>`, `GET /api/uploads/<id>/status`, `POST /api/uploads/<id>/complete`, and `DELETE /api/uploads/<id>` (up to `200 MB` for Pro/Admin, instant SHA-256 duplicate block `409`, automatic resume after disconnects, integrity verification, and client-side automatic chunking for files `> 8 MB`).
+- **Admin Storage & Capacity Monitor (`app.py`):** Enhanced `GET /api/admin/storage-stats` and added a collapsible Admin-only capacity monitor widget in `#adminUsersBox` tracking Supabase Free (`500 MB`) usage %, external quota (`100 GB` / `1 TB+`), `books.pdf`, `chunks`, `bank_scans`, and duplicate digests.
+- **Gemini Free-Tier Enforcement & Future OpenAI Staging (`app.py`, `Dockerfile`):** Added `AI_FREE_TIER_ONLY=1` default in `Dockerfile` and `is_free_tier_ai_only()` + `openai_ready_status()` guards so paid OpenAI/Claude API calls are blocked until explicitly enabled while OpenAI remains staged and ready in `/api/admin/settings`.
+
+---
+
 ## [Unreleased — Phase 3 P1] (`dev/phase3-p1-performance-accounts`) — 2026-12-29
 > **Status:** Tested in isolated environment & local PostgreSQL 16 only. **NOT merged to `rebuild-v0-2` and NOT deployed to Production.**
 
