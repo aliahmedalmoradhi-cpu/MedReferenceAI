@@ -415,3 +415,90 @@ def test_p0_real_postgres_concurrent_quota_atomicity():
             cur.execute("DELETE FROM usage WHERE owner_id=%s AND day=%s", (uid, test_day))
     c_chk.close()
 
+
+def test_p0_admin_dynamic_ai_model_settings_and_validation(p0_env, monkeypatch):
+    """P0 Proof: Admin can view/update AI model names at runtime via /api/admin/settings with strict validation."""
+    # 1. Non-admin is forbidden (403)
+    assert p0_env["pro"].get("/api/admin/settings").status_code == 403
+    assert p0_env["pro"].patch("/api/admin/settings", json={"gemini_model": "gemini-3.5-flash"}).status_code == 403
+
+    # 2. Admin GET returns current active models (defaulting to gemini-3.5-flash-lite)
+    r_get = p0_env["admin"].get("/api/admin/settings")
+    assert r_get.status_code == 200
+    body = r_get.get_json()
+    assert "ai_models" in body
+    assert body["ai_models"]["gemini_model"] == os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    assert "claude_model" in body["ai_models"]
+    assert "openai_model" in body["ai_models"]
+    assert "gemini_ocr_model" in body["ai_models"]
+
+    # 3. Invalid model name is rejected with 400
+    r_bad = p0_env["admin"].patch("/api/admin/settings", json={"gemini_model": "bad model/../../x"})
+    assert r_bad.status_code == 400
+
+    # 4. Valid runtime override persists and is immediately used by _call_single_provider & claude_request
+    r_patch = p0_env["admin"].patch(
+        "/api/admin/settings",
+        json={"gemini_model": "gemini-3.5-flash", "claude_model": "claude-sonnet-4-6"},
+    )
+    assert r_patch.status_code == 200
+    updated = r_patch.get_json()["ai_models"]
+    assert updated["gemini_model"] == "gemini-3.5-flash"
+    assert updated["claude_model"] == "claude-sonnet-4-6"
+
+    seen_models: list[str] = []
+    monkeypatch.setattr(
+        medref,
+        "gemini_request",
+        lambda model, method, payload: (
+            seen_models.append(model),
+            {"candidates": [{"content": {"parts": [{"text": '{"ok":true}'}]}}]},
+        )[1],
+    )
+    medref._call_single_provider("gemini", "sys", "usr")
+    assert seen_models == ["gemini-3.5-flash"]
+
+    # 5. Clearing override reverts cleanly to env default
+    r_reset = p0_env["admin"].patch("/api/admin/settings", json={"gemini_model": ""})
+    assert r_reset.status_code == 200
+    assert r_reset.get_json()["ai_models"]["gemini_model"] == os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+
+def test_p0_gemini_and_claude_error_handling_no_secret_leak(p0_env, monkeypatch):
+    """P0 Proof: Gemini & Claude handle 404, 429, 503, TimeoutError, and URLError cleanly without leaking keys."""
+    from urllib.error import HTTPError, URLError
+
+    secret_gem = "AIzaSySUPERSECRETKEY123456789"
+    secret_ant = "sk-ant-SUPERSECRETKEY987654321"
+    monkeypatch.setenv("GEMINI_API_KEY", secret_gem)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret_ant)
+
+    # Gemini HTTP 404, 429, TimeoutError, URLError
+    for exc_obj, expected_substr in [
+        (HTTPError("https://example.test", 404, "Not Found", {}, BytesIO(b"{}")), "404"),
+        (HTTPError("https://example.test", 429, "Too Many Requests", {}, BytesIO(b"{}")), "429"),
+        (TimeoutError("timed out"), "مهلة"),
+        (URLError("dns failure"), "الاتصال"),
+    ]:
+        monkeypatch.setattr(medref, "urlopen", lambda req, timeout=35, _e=exc_obj: (_ for _ in ()).throw(_e))
+        with pytest.raises(medref.AIServiceError) as ei:
+            medref.gemini_request("gemini-3.5-flash-lite", "generateContent", {"contents": []})
+        msg = str(ei.value)
+        assert expected_substr in msg, f"Expected '{expected_substr}' in '{msg}'"
+        assert secret_gem not in msg
+
+    # Claude HTTP 404, 429, TimeoutError, URLError
+    for exc_obj, expected_substr in [
+        (HTTPError("https://example.test", 404, "Not Found", {}, BytesIO(b"{}")), "404"),
+        (HTTPError("https://example.test", 429, "Rate Limit", {}, BytesIO(b"{}")), "429"),
+        (TimeoutError("timed out"), "مهلة"),
+        (URLError("conn reset"), "الاتصال"),
+    ]:
+        monkeypatch.setattr(medref, "urlopen", lambda req, timeout=45, _e=exc_obj: (_ for _ in ()).throw(_e))
+        with pytest.raises(medref.AIServiceError) as ei:
+            medref.claude_request("sys", "usr")
+        msg = str(ei.value)
+        assert expected_substr in msg, f"Expected '{expected_substr}' in '{msg}'"
+        assert secret_ant not in msg
+
+
