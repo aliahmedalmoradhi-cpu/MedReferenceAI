@@ -114,3 +114,10 @@
 | User Progress Persistence (SM-2) | `test_compare_mcq_spaced_repetition_anki_and_osce_end_to_end` | **PASSED** (Isolated) |
 | Data Persistence & Backup/Restore | Isolated PostgreSQL 16 dump & restore drill (14 tables + `bytea` MD5 parity) | **PASSED** (Isolated PG 16; Live Supabase dump pending `DATABASE_URL`) |
 | No New Errors / Regressions | Full `48/48` pytest + `py_compile` + `node --check` | **PASSED** |
+
+## Phase 6 Test Results (`dev/phase6-ai-engine-rag-fts5`, 2026-12-29)
+- **Full Regression + Phase 6 Suite:** `67 / 67 passed` (`0` failed):
+  - `tests/test_phase6_ai_engine.py`: `4 / 4 passed` (hidden user-facing provider names, Arab Board/MRCP medical Q&A benchmark + fabricated page/source rejection, real PostgreSQL 16 `$0` Free-Tier circuit breaker & Admin-only `/api/admin/ai-engine` monitoring with `0` paid calls, and FTS5 WAL restart persistence + 4-process OS worker concurrency + ephemeral wipe self-hydration).
+  - `tests/test_phase4_storage.py`: `5 / 5 passed` (including `$0` free-tier guard backward compatibility).
+  - Prior suites (`P0`, `P1`, `P2`, integration, v1 mega features): `58 / 58 passed`.
+- **Static & Dependency Checks:** `py_compile` (8 modules) passed, `node --check` (`medref_core.js`, `v1_features.js`) passed, `pip check` reported `No broken requirements found`.

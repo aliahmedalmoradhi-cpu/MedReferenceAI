@@ -78,3 +78,18 @@ All notable changes to MedReference AI are documented in this file.
 - **PR #9 (`fix/square-hub-nav-and-poster`):** Redesigned 5-tab square home hub, persistent bottom navigation bar, section sub-hub icons, and clinical algorithm flowchart poster.
 - **PR #8 (`feat/multi-agent-consensus-summary`):** Added `/api/consensus-summary` backend endpoint.
 - **PR #7 (`feat/medref-v1-mega-upgrade`):** Added deterministic calculators, renal/hepatic dosing alerts, reference comparator, Board MCQ generator + SM-2 spaced repetition + Anki export, OSCE examiner, 3-tab Board Exams (Arab/Yemen/Banks), and Admin analytics/feedback/support.
+
+## Phase 6 — Unified MedReference AI Engine ($0 Free-Tier), Arab Board/MRCP RAG & FTS5 Multi-Worker Persistence (2026-12-29)
+- **Unified MedReference AI Engine (`medref_ai_engine.py`, `Dockerfile`):**
+  - Built `MedReference AI` unified engine operating strictly on Gemini Free Tier (`AI_FREE_TIER_ONLY=1`, default `GEMINI_FREE_DAILY_LIMIT=1200`).
+  - Added multi-worker PostgreSQL `ai_usage_daily` table and atomic Free-Tier Circuit Breaker (`FreeTierExhaustedError` → HTTP `429`, `free_tier_exhausted=True`) that halts outbound calls immediately when daily free-tier cap or upstream 429 quota is hit with **$0 paid fallback** (zero calls to OpenAI/Claude).
+  - Prepared OpenAI dual-review architecture (`classify_query_complexity`, `is_dual_review_enabled`, honest `dual_review_executed` flag) strictly disabled at `$0` (`400` if enabled while `ai_free_tier_only=1`).
+- **Hidden Provider Identity for End Users (`templates/index.html`, `static/v1_features.js`, `features_blueprint.py`):**
+  - Removed all user-facing mentions and selectors of Gemini, ChatGPT, OpenAI, and Claude; end users see only `MedReference AI`.
+- **Arab Board / MRCP Clinical RAG & Anti-Hallucination Verifier (`medref_ai_engine.py`, `app.py`):**
+  - Upgraded `/api/ask` to `build_board_level_ask_prompt` with structured `evidence_levels` and `reference_discrepancies`.
+  - Added `verify_claim_citations_and_pages` rejecting fabricated inline page numbers (`p.999`) and unretrieved major sources (`NEJM`, etc.), plus medical abbreviation expansion (`DKA`, `HTN`, `CKD`, `STEMI`, `AF`, `PE`, etc.).
+- **Admin-Only AI Usage Monitor (`app.py`, `templates/index.html`, `static/medref_core.js`):**
+  - Added Admin-only `GET /api/admin/ai-engine` and extended `GET/PATCH /api/admin/settings` + `#adminAiUsageBox` UI to monitor daily requests, remaining free quota, blocked calls, and `gemini_free_daily_limit`.
+- **FTS5 Restart Persistence & Multi-Worker Concurrency (`clinical_fts_engine.py`, `app.py`):**
+  - Added SQLite WAL + `busy_timeout=15000` + POSIX `fcntl.flock` inter-process write locks and `ensure_hydrated_from_db()` auto-rebuild after ephemeral disk restarts.

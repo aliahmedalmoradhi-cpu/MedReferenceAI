@@ -804,6 +804,35 @@
     });
   }
   $("userSearch").oninput = renderUsersList;
+  function renderAdminAiUsage(settings) {
+    const box = $("adminAiUsageBox");
+    if (!box) return;
+    const eng = settings.ai_engine || {};
+    const u = eng.usage || {};
+    const lim = Number(settings.gemini_free_daily_limit || u.gemini_free_daily_limit || 1200);
+    const req = Number(u.today_requests || 0);
+    const rem = Number(u.today_remaining ?? Math.max(0, lim - req));
+    const blk = Number(u.today_blocked || 0);
+    const pct = Math.min(100, Math.max(0, Number(u.utilization_pct || 0)));
+    box.replaceChildren();
+    const mk = (lbl, val) => {
+      const d = document.createElement("div");
+      d.style.cssText = "display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap";
+      const s1 = document.createElement("span");
+      s1.className = "muted";
+      s1.textContent = lbl;
+      const s2 = document.createElement("strong");
+      s2.textContent = val;
+      d.append(s1, s2);
+      return d;
+    };
+    box.append(
+      mk(tr("وضع الميزانية", "Budget Mode"), eng.free_tier_only !== false ? tr("الحصة المجانية فقط ($0 · إيقاف تلقائي)", "Free Tier Only ($0 · Auto-Halt)") : tr("متعدد المزوّدين", "Multi-Provider")),
+      mk(tr("استهلاك اليوم (مجاني)", "Today Usage (Free Tier)"), `${req} / ${lim} (${pct}%)`),
+      mk(tr("المتبقي اليوم / المحجوب", "Remaining / Blocked"), `${rem} / ${blk}`),
+      mk(tr("مراجعة OpenAI المزدوجة (مستقبلاً)", "OpenAI Dual-Review (Future)"), eng.dual_review_enabled ? tr("مفعّلة", "Enabled") : tr("جاهزة ومُعطّلة ($0)", "Ready · Disabled ($0)")),
+    );
+  }
   async function loadUsers() {
     if (!meUser?.admin) return;
     const [rows, settings] = await Promise.all([
@@ -816,8 +845,10 @@
     const am = settings.ai_models || {};
     if ($("cfgGeminiModel")) $("cfgGeminiModel").value = am.gemini_model || "";
     if ($("cfgGeminiOcrModel")) $("cfgGeminiOcrModel").value = am.gemini_ocr_model || "";
+    if ($("cfgGeminiFreeLimit")) $("cfgGeminiFreeLimit").value = String(settings.gemini_free_daily_limit || 1200);
     if ($("cfgClaudeModel")) $("cfgClaudeModel").value = am.claude_model || "";
     if ($("cfgOpenaiModel")) $("cfgOpenaiModel").value = am.openai_model || "";
+    renderAdminAiUsage(settings);
     renderUsersList();
   }
   $("allowRegToggle").onchange = run(async () => {
@@ -830,18 +861,23 @@
   });
   if ($("saveAiModelsBtn")) {
     $("saveAiModelsBtn").onclick = run(async () => {
-      const res = await api("/api/admin/settings", "PATCH", {
+      const payload = {
         gemini_model: ($("cfgGeminiModel")?.value || "").trim(),
         gemini_ocr_model: ($("cfgGeminiOcrModel")?.value || "").trim(),
         claude_model: ($("cfgClaudeModel")?.value || "").trim(),
         openai_model: ($("cfgOpenaiModel")?.value || "").trim(),
-      });
+      };
+      const rawLim = Number($("cfgGeminiFreeLimit")?.value || 0);
+      if (rawLim >= 1) payload.gemini_free_daily_limit = Math.round(rawLim);
+      const res = await api("/api/admin/settings", "PATCH", payload);
       const am = res.ai_models || {};
       if ($("cfgGeminiModel")) $("cfgGeminiModel").value = am.gemini_model || "";
       if ($("cfgGeminiOcrModel")) $("cfgGeminiOcrModel").value = am.gemini_ocr_model || "";
+      if ($("cfgGeminiFreeLimit")) $("cfgGeminiFreeLimit").value = String(res.gemini_free_daily_limit || 1200);
       if ($("cfgClaudeModel")) $("cfgClaudeModel").value = am.claude_model || "";
       if ($("cfgOpenaiModel")) $("cfgOpenaiModel").value = am.openai_model || "";
-      $("status").textContent = tr("تم حفظ إعدادات نماذج الذكاء الاصطناعي بنجاح.", "AI model settings saved.");
+      renderAdminAiUsage(res);
+      $("status").textContent = tr("تم حفظ إعدادات محرك الذكاء الاصطناعي بنجاح.", "AI engine settings saved.");
     });
   }
   async function loadStorageStats() {

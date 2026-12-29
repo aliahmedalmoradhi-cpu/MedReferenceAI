@@ -6,6 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PORT=8080 \
     AI_FREE_TIER_ONLY=1 \
+    GEMINI_FREE_DAILY_LIMIT=1200 \
     STORAGE_BACKEND=auto
 
 WORKDIR /app
@@ -16,7 +17,7 @@ RUN adduser --disabled-password --gecos "" appuser
 COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
-COPY --chown=appuser:appuser app.py document_processor.py storage_backend.py pptx_builder.py clinical_tools.py clinical_fts_engine.py features_blueprint.py ./
+COPY --chown=appuser:appuser app.py document_processor.py storage_backend.py pptx_builder.py clinical_tools.py clinical_fts_engine.py medref_ai_engine.py features_blueprint.py ./
 COPY --chown=appuser:appuser static ./static
 COPY --chown=appuser:appuser templates ./templates
 

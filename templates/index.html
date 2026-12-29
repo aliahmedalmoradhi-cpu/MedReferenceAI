@@ -47,7 +47,7 @@
 <ul>
 <li data-ar="200 طلب يومياً · رفع غير محدود (50 ميجابايت)" data-en="200 requests/day · Unlimited uploads (50 MB)">200 طلب يومياً · رفع غير محدود (50 ميجابايت)</li>
 <li data-ar="تفسير الفحوصات وتقرير الحالة للميتنج + مراجعة البورد + .pptx وبنوك الأسئلة" data-en="Board Case &amp; Labs Report, Board Review, .pptx slides &amp; Question Banks">تفسير الفحوصات وتقرير الحالة للميتنج + مراجعة البورد + .pptx وبنوك الأسئلة</li>
-<li data-ar="تحليل الصور الطبية وOCR عبر Gemini (تفعيل من الإدارة)" data-en="Medical Image &amp; PDF OCR via Gemini (Admin activated)">تحليل الصور الطبية وOCR عبر Gemini (تفعيل من الإدارة)</li>
+<li data-ar="تحليل الصور الطبية وOCR عبر MedReference AI (تفعيل من الإدارة)" data-en="Medical Image &amp; PDF OCR via MedReference AI (Admin activated)">تحليل الصور الطبية وOCR عبر MedReference AI (تفعيل من الإدارة)</li>
 </ul>
 </div>
 </div>
@@ -145,7 +145,7 @@
 </div>
 <div id="readyPanel" class="hidden">
 <h2 data-ar="استيراد بنك جاهز · V2" data-en="Import prepared bank"></h2>
-<p data-ar="اختر ملف JSON الذي جهزناه هنا. تُحفظ الأسئلة وصفحاتها المرفقة وتظهر للمستخدمين المسجلين. لن يُستدعى Gemini." data-en="Select a prepared JSON file. Questions are shared with signed-in users. No Gemini call."></p>
+<p data-ar="اختر ملف JSON الذي جهزناه هنا. تُحفظ الأسئلة وصفحاتها المرفقة وتظهر للمستخدمين المسجلين. لن يُستدعى محرك الذكاء الاصطناعي." data-en="Select a prepared JSON file. Questions are shared with signed-in users. No AI call."></p>
 <input type="file" id="readyFile" accept=".json,application/json" aria-label="JSON">
 <div id="readySummary" aria-live="polite"></div>
 <button id="confirmBank" class="hidden" data-ar="تأكيد الاستيراد" data-en="Confirm import"></button>
@@ -171,8 +171,8 @@
 <p class="muted" data-ar="ابحث بنص السؤال دون الخيارات داخل البنوك المحفوظة فقط. التشابه لا يُثبت المصدر الأصلي." data-en="Search saved banks by stem only. Similarity does not establish original authorship."></p>
 <div id="uploadShot" class="hidden">
 <input id="shot" type="file" accept="image/jpeg,image/png" aria-label="Question image">
-<button id="readShot" class="secondary" data-ar="إرسال الصورة إلى Gemini لاستخراج النص" data-en="Send image to Gemini for transcription"></button>
-<small data-ar="استخدم صورة سؤال فقط دون بيانات شخصية. قد تترتب تكلفة." data-en="Question only, no personal data. Charges may apply."></small>
+<button id="readShot" class="secondary" data-ar="إرسال الصورة إلى MedReference AI لاستخراج النص" data-en="Send image to MedReference AI for transcription"></button>
+<small data-ar="استخدم صورة سؤال فقط دون بيانات شخصية." data-en="Question only, no personal data."></small>
 </div>
 <textarea dir="auto" id="needle" maxlength="6000" aria-label="Question" placeholder="نص السؤال / Question"></textarea>
 <button id="findBank" data-ar="مطابقة الأسئلة" data-en="Match question"></button>
@@ -188,8 +188,8 @@
 <input id="begin" type="number" min="1" value="1">
 <button id="textRead" data-ar="استخراج نصّي حتى 20 صفحة" data-en="Read up to 20 text pages"></button>
 <details><summary data-ar="الصفحات المصوّرة أو المعقدة" data-en="Scanned or complex pages"></summary>
-<p data-ar="يرسل صورة الصفحة المحددة إلى Gemini وقد تترتب تكلفة. راجع الخيارات والمفتاح والشرح مع الصورة قبل الحفظ." data-en="One page sent to Gemini. Charges may apply. Compare choices, key and explanation with the scan before saving."></p>
-<button id="scanRead" data-ar="إرسال هذه الصفحة إلى Gemini" data-en="Send page to Gemini"></button></details>
+<p data-ar="يرسل صورة الصفحة المحددة إلى MedReference AI لاستخراج النص. راجع الخيارات والمفتاح والشرح مع الصورة قبل الحفظ." data-en="One page sent to MedReference AI for extraction. Compare choices, key and explanation with the scan before saving."></p>
+<button id="scanRead" data-ar="إرسال هذه الصفحة إلى MedReference AI" data-en="Send page to MedReference AI"></button></details>
 <button id="manualQ" class="secondary" data-ar="إدخال سؤال يدويًا" data-en="Add manually"></button>
 <p id="report" aria-live="polite"></p>
 <img id="scanView" class="hidden" alt="PDF" style="width:100%">
@@ -206,7 +206,7 @@
 <div class="field"><label data-ar="اسم المرجع أو الكتاب (اختياري)" data-en="Document title (optional)" for="title"></label><input id="title" name="title" maxlength="200" placeholder="Davidson · 24th edition / Harrison"></div>
 <div id="uploadScopeBox" class="field hidden"><label for="uploadScope" data-ar="نطاق الحفظ" data-en="Library scope"></label><select id="uploadScope" name="scope"><option value="public" data-ar="المكتبة الطبية العامة (لجميع المستخدمين)" data-en="Public Medical Library (all users)">المكتبة الطبية العامة (لجميع المستخدمين)</option><option value="private" data-ar="مكتبتي الخاصة (لا يراها غيري)" data-en="My Private Library (only me)">مكتبتي الخاصة (لا يراها غيري)</option></select></div>
 <div class="field"><label id="fileLabel" for="file" data-ar="اختر ملفاً أو عدة ملفات (PDF, PNG, JPG, DOCX, TXT, JSON, JSONL.GZ حتى 50 ميجابايت)" data-en="Choose one or more files (PDF, PNG, JPG, DOCX, TXT, JSON, JSONL.GZ up to 50 MB)"></label><input id="file" name="file" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,.json,.jsonl,.gz,application/pdf,application/json,application/gzip,image/png,image/jpeg,image/webp" required></div>
-<label id="ocrRow" class="check-row"><input id="enableOcr" type="checkbox" name="ocr" value="1" checked><span data-ar="تفعيل Gemini OCR لاستخراج النصوص من الصور وصفحات PDF الممسوحة ضوئياً" data-en="Enable Gemini OCR for images and scanned PDF pages"></span><span id="ocrProTag" class="pro-pill hidden">PRO</span></label>
+<label id="ocrRow" class="check-row"><input id="enableOcr" type="checkbox" name="ocr" value="1" checked><span data-ar="تفعيل MedReference AI OCR لاستخراج النصوص من الصور وصفحات PDF الممسوحة ضوئياً" data-en="Enable MedReference AI OCR for images and scanned PDF pages"></span><span id="ocrProTag" class="pro-pill hidden">PRO</span></label>
 <button type="submit" data-ar="رفع ومعالجة وفهرسة الملفات" data-en="Upload, process & index files">رفع ومعالجة وفهرسة الملفات</button>
 </form>
 <div id="afterUploadBar" class="after-upload-bar hidden">
@@ -246,13 +246,17 @@
 <label class="check-row"><input id="allowRegToggle" type="checkbox"><span data-ar="السماح للمستخدمين الخارجيين بإنشاء حسابات جديدة (طبيب / باحث)" data-en="Allow external users to create new accounts (Doctor / Researcher)"></span></label>
 </div>
 <details style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
-<summary style="cursor:pointer;font-weight:700" data-ar="إعدادات نماذج الذكاء الاصطناعي (للمشرف فقط)" data-en="AI Model Configuration (Admin Only)">إعدادات نماذج الذكاء الاصطناعي (للمشرف فقط)</summary>
+<summary style="cursor:pointer;font-weight:700" data-ar="محرك MedReference AI ومراقبة الاستهلاك (للمشرف فقط)" data-en="MedReference AI Engine &amp; Usage Monitor (Admin Only)">محرك MedReference AI ومراقبة الاستهلاك (للمشرف فقط)</summary>
+<div id="adminAiUsageBox" class="stack" style="margin-top:10px;font-size:13px">
+<div class="muted" data-ar="يُعرض استهلاك الحصة المجانية وحالة المحرك للمشرف فقط." data-en="Free-tier usage and engine status are visible to admins only.">يُعرض استهلاك الحصة المجانية وحالة المحرك للمشرف فقط.</div>
+</div>
 <div class="stack" style="margin-top:10px">
-<div class="field"><label for="cfgGeminiModel">Gemini Model</label><input id="cfgGeminiModel" type="text" dir="ltr" placeholder="gemini-3.5-flash-lite"></div>
+<div class="field"><label for="cfgGeminiModel">Gemini Model (Primary Free Tier)</label><input id="cfgGeminiModel" type="text" dir="ltr" placeholder="gemini-3.5-flash-lite"></div>
 <div class="field"><label for="cfgGeminiOcrModel">Gemini OCR Model</label><input id="cfgGeminiOcrModel" type="text" dir="ltr" placeholder="gemini-3.5-flash-lite"></div>
-<div class="field"><label for="cfgClaudeModel">Claude Model</label><input id="cfgClaudeModel" type="text" dir="ltr" placeholder="claude-3-5-sonnet-latest"></div>
-<div class="field"><label for="cfgOpenaiModel">OpenAI Model</label><input id="cfgOpenaiModel" type="text" dir="ltr" placeholder="gpt-4.1-mini"></div>
-<button type="button" id="saveAiModelsBtn" class="secondary" data-ar="حفظ أسماء النماذج" data-en="Save AI Model Names">حفظ أسماء النماذج</button>
+<div class="field"><label for="cfgGeminiFreeLimit" data-ar="الحد اليومي للحصة المجانية (إيقاف تلقائي عند الوصول)" data-en="Daily Free-Tier Request Cap (Auto-Halt)">الحد اليومي للحصة المجانية (إيقاف تلقائي عند الوصول)</label><input id="cfgGeminiFreeLimit" type="number" min="1" max="100000" dir="ltr" placeholder="1200"></div>
+<div class="field"><label for="cfgClaudeModel">Claude Model (Disabled at $0)</label><input id="cfgClaudeModel" type="text" dir="ltr" placeholder="claude-3-5-sonnet-latest"></div>
+<div class="field"><label for="cfgOpenaiModel">OpenAI Model (Future Dual-Review · Disabled at $0)</label><input id="cfgOpenaiModel" type="text" dir="ltr" placeholder="gpt-4.1-mini"></div>
+<button type="button" id="saveAiModelsBtn" class="secondary" data-ar="حفظ إعدادات المحرك" data-en="Save AI Engine Settings">حفظ إعدادات المحرك</button>
 </div>
 </details>
 <details id="adminStorageDetails" style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
@@ -329,7 +333,7 @@
 <div id="compareOutput" aria-live="polite" style="margin-top:14px"></div>
 </div>
 <div id="consensusPage" class="hidden">
-<p class="muted" data-ar="الرأي الثاني وإجماع الوكلاء (Gemini + ChatGPT + Claude): يجمع آراء الوكلاء المفعّلة لإخراج ملخص طبي عميق ومنظّم من اليسار لليمين (LTR) يميّز بوضوح بين العناوين الرئيسية والفرعية وموثّق من مراجعك." data-en="Multi-Agent Second Opinion Consensus (Gemini + ChatGPT + Claude): synthesizes a deep, structured LTR medical summary with distinct Main Headings (H2) and Subheadings (H3) grounded in your references."></p>
+<p class="muted" data-ar="الرأي الثاني وإجماع MedReference AI: يولّد ملخصاً طبياً عميقاً ومنظّماً بمستوى البورد من اليسار لليمين (LTR) يميّز بوضوح بين العناوين الرئيسية والفرعية وقوة الأدلة وموثّق من مراجعك." data-en="MedReference AI Second-Opinion Consensus: synthesizes a deep, board-level structured LTR medical summary with distinct Main Headings (H2), Subheadings (H3), and evidence grading grounded in your references."></p>
 <div id="consensusAgentsBox" class="exam-chips"></div>
 <div id="consensusRefList" class="ref-checklist" style="margin-bottom:10px"></div>
 <div class="clinical-grid">

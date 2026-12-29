@@ -15,6 +15,7 @@ Provides two clean, zero-extra-dependency SQLite FTS5 engines using Python's bui
 """
 from __future__ import annotations
 
+import contextlib
 import gzip
 import html
 import os
@@ -24,6 +25,17 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
+
+try:
+    from medref_ai_engine import expand_medical_query_terms
+except Exception:  # pragma: no cover
+    def expand_medical_query_terms(_query: str, max_extra: int = 4) -> list[str]:
+        return []
 
 
 CLINICAL_SOURCES: dict[str, str] = {
@@ -73,16 +85,37 @@ def _strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def build_fts5_match_query(user_query: str, max_terms: int = 10) -> str:
-    """Convert raw medical query text safely into an FTS5 MATCH expression (injection-safe)."""
-    tokens = [t for t in re.findall(r"[^\W_]{2,}", (user_query or "").casefold()) if t not in {"the", "and", "for", "with", "from", "what", "how", "are", "was", "were", "عن", "في", "من", "على", "ما", "هل"}]
-    dedup = list(dict.fromkeys(tokens))[:max_terms]
+def build_fts5_match_query(user_query: str, max_terms: int = 12) -> str:
+    """Convert raw medical query text safely into an FTS5 MATCH expression with medical synonym recall."""
+    tokens = [
+        t
+        for t in re.findall(r"[^\W_]{2,}", (user_query or "").casefold())
+        if t not in {"the", "and", "for", "with", "from", "what", "how", "are", "was", "were", "عن", "في", "من", "على", "ما", "هل"}
+    ]
+    extras = expand_medical_query_terms(user_query or "", max_extra=4)
+    dedup = list(dict.fromkeys(tokens + extras))[:max_terms]
     if not dedup:
         return ""
     # Quote each token to prevent FTS5 operator injection (AND/OR/NOT/NEAR/:)
     if len(dedup) == 1:
         return f'"{dedup[0]}"*'
     return " OR ".join(f'"{t}"*' for t in dedup)
+
+
+@contextlib.contextmanager
+def _interprocess_write_lock(target_path: Path):
+    """Advisory POSIX file lock so multiple Gunicorn workers serialize SQLite FTS5 writes cleanly."""
+    lock_path = Path(f"{target_path}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        yield
+        return
+    with open(lock_path, "a+b") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
 class ClinicalEncyclopediaEngine:
@@ -379,35 +412,39 @@ class ExternalReferenceFTSIndex:
     def enabled(self) -> bool:
         return self.index_path is not None
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, init_schema: bool = False) -> sqlite3.Connection:
         p = self.index_path
         if p is None:
             raise RuntimeError("External FTS5 index path is not configured.")
         p.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(p), timeout=10.0)
+        conn = sqlite3.connect(str(p), timeout=15.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS ref_chunks(
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                book_id INTEGER NOT NULL,
-                scope TEXT NOT NULL,
-                owner_id INTEGER NOT NULL DEFAULT 0,
-                title TEXT NOT NULL,
-                filename TEXT NOT NULL,
-                page INTEGER NOT NULL,
-                section_label TEXT NOT NULL DEFAULT '',
-                body TEXT NOT NULL
-            )"""
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS ref_chunks_book_page_idx ON ref_chunks(book_id, page)")
-        conn.execute(
-            """CREATE VIRTUAL TABLE IF NOT EXISTS ref_chunks_fts USING fts5(
-                body, section_label, title,
-                content='ref_chunks', content_rowid='id',
-                tokenize='unicode61 remove_diacritics 2'
-            )"""
-        )
+        conn.execute("PRAGMA busy_timeout=15000")
+        if init_schema or not p.exists() or p.stat().st_size == 0:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS ref_chunks(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    book_id INTEGER NOT NULL,
+                    scope TEXT NOT NULL,
+                    owner_id INTEGER NOT NULL DEFAULT 0,
+                    title TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    page INTEGER NOT NULL,
+                    section_label TEXT NOT NULL DEFAULT '',
+                    body TEXT NOT NULL
+                )"""
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS ref_chunks_book_page_idx ON ref_chunks(book_id, page)")
+            conn.execute(
+                """CREATE VIRTUAL TABLE IF NOT EXISTS ref_chunks_fts USING fts5(
+                    body, section_label, title,
+                    content='ref_chunks', content_rowid='id',
+                    tokenize='unicode61 remove_diacritics 2'
+                )"""
+            )
         return conn
 
     def index_book_chunks(
@@ -420,40 +457,93 @@ class ExternalReferenceFTSIndex:
         filename: str,
         passages: list[tuple[int, str, str]],
     ) -> int:
-        """Index a book's passages into external SQLite FTS5 (exact page & section preserved)."""
-        if not self.enabled:
+        """Index a book's passages into external SQLite FTS5 (multi-worker safe with inter-process lock)."""
+        if not self.enabled or self.index_path is None:
             return 0
-        with self._lock, self._connect() as conn:
-            # Remove any previous entries for this book_id first
-            old_ids = [r["id"] for r in conn.execute("SELECT id FROM ref_chunks WHERE book_id=?", (int(book_id),)).fetchall()]
-            for oid in old_ids:
-                conn.execute("DELETE FROM ref_chunks_fts WHERE rowid=?", (oid,))
-            conn.execute("DELETE FROM ref_chunks WHERE book_id=?", (int(book_id),))
+        with self._lock, _interprocess_write_lock(self.index_path):
+            conn = self._connect(init_schema=True)
+            try:
+                old_ids = [r["id"] for r in conn.execute("SELECT id FROM ref_chunks WHERE book_id=?", (int(book_id),)).fetchall()]
+                for oid in old_ids:
+                    conn.execute("DELETE FROM ref_chunks_fts WHERE rowid=?", (oid,))
+                conn.execute("DELETE FROM ref_chunks WHERE book_id=?", (int(book_id),))
 
-            owner_key = int(owner_id) if owner_id is not None else 0
-            for page, section_label, body in passages:
-                cur = conn.execute(
-                    "INSERT INTO ref_chunks(book_id,scope,owner_id,title,filename,page,section_label,body) VALUES(?,?,?,?,?,?,?,?)",
-                    (int(book_id), scope, owner_key, title, filename, int(page), section_label or "", body),
-                )
-                rid = cur.lastrowid
-                conn.execute(
-                    "INSERT INTO ref_chunks_fts(rowid,body,section_label,title) VALUES(?,?,?,?)",
-                    (rid, body, section_label or "", title),
-                )
-            conn.commit()
+                owner_key = int(owner_id) if owner_id is not None else 0
+                for page, section_label, body in passages:
+                    cur = conn.execute(
+                        "INSERT INTO ref_chunks(book_id,scope,owner_id,title,filename,page,section_label,body) VALUES(?,?,?,?,?,?,?,?)",
+                        (int(book_id), scope, owner_key, title, filename, int(page), section_label or "", body),
+                    )
+                    rid = cur.lastrowid
+                    conn.execute(
+                        "INSERT INTO ref_chunks_fts(rowid,body,section_label,title) VALUES(?,?,?,?)",
+                        (rid, body, section_label or "", title),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
         return len(passages)
 
     def delete_book(self, book_id: int) -> int:
-        if not self.enabled:
+        if not self.enabled or self.index_path is None:
             return 0
-        with self._lock, self._connect() as conn:
-            old_ids = [r["id"] for r in conn.execute("SELECT id FROM ref_chunks WHERE book_id=?", (int(book_id),)).fetchall()]
-            for oid in old_ids:
-                conn.execute("DELETE FROM ref_chunks_fts WHERE rowid=?", (oid,))
-            conn.execute("DELETE FROM ref_chunks WHERE book_id=?", (int(book_id),))
-            conn.commit()
-            return len(old_ids)
+        with self._lock, _interprocess_write_lock(self.index_path):
+            conn = self._connect(init_schema=True)
+            try:
+                old_ids = [r["id"] for r in conn.execute("SELECT id FROM ref_chunks WHERE book_id=?", (int(book_id),)).fetchall()]
+                for oid in old_ids:
+                    conn.execute("DELETE FROM ref_chunks_fts WHERE rowid=?", (oid,))
+                conn.execute("DELETE FROM ref_chunks WHERE book_id=?", (int(book_id),))
+                conn.commit()
+                return len(old_ids)
+            finally:
+                conn.close()
+
+    def ensure_hydrated_from_db(self, pg_conn) -> int:
+        """Self-heal external FTS5 index after a container restart if local SQLite is empty but PG has chunks."""
+        if not self.enabled or self.index_path is None or pg_conn is None:
+            return 0
+        with self._lock, _interprocess_write_lock(self.index_path):
+            conn = self._connect(init_schema=True)
+            try:
+                cur_n = int((conn.execute("SELECT count(*) AS n FROM ref_chunks").fetchone() or {"n": 0})["n"])
+                if cur_n > 0:
+                    return 0
+                rows = pg_conn.execute(
+                    """SELECT c.book AS book_id, b.scope, COALESCE(b.owner_id, 0) AS owner_id,
+                              b.title, COALESCE(NULLIF(b.filename, ''), b.title) AS filename,
+                              c.page, COALESCE(c.section_label, '') AS section_label, c.body
+                       FROM chunks c
+                       JOIN books b ON b.id = c.book
+                       WHERE COALESCE(b.deleted_at, 0) = 0
+                       ORDER BY c.book ASC, c.page ASC, c.id ASC"""
+                ).fetchall()
+                if not rows:
+                    return 0
+                for r in rows:
+                    cur = conn.execute(
+                        "INSERT INTO ref_chunks(book_id,scope,owner_id,title,filename,page,section_label,body) VALUES(?,?,?,?,?,?,?,?)",
+                        (
+                            int(r["book_id"]),
+                            str(r["scope"] or "public"),
+                            int(r["owner_id"] or 0),
+                            str(r["title"] or ""),
+                            str(r["filename"] or r["title"] or ""),
+                            int(r["page"] or 1),
+                            str(r["section_label"] or ""),
+                            str(r["body"] or ""),
+                        ),
+                    )
+                    conn.execute(
+                        "INSERT INTO ref_chunks_fts(rowid,body,section_label,title) VALUES(?,?,?,?)",
+                        (cur.lastrowid, str(r["body"] or ""), str(r["section_label"] or ""), str(r["title"] or "")),
+                    )
+                conn.commit()
+                return len(rows)
+            except Exception:
+                return 0
+            finally:
+                conn.close()
 
     def search(
         self,
@@ -477,7 +567,11 @@ class ExternalReferenceFTSIndex:
             params.extend([int(bounds[0]), int(bounds[1])])
         params.append(max(1, min(30, int(limit))))
 
-        with self._lock, self._connect() as conn:
+        p = self.index_path
+        if p is None or not p.exists():
+            return []
+        conn = self._connect(init_schema=False)
+        try:
             rows = conn.execute(
                 f"""SELECT c.id, c.book_id, c.scope, c.title, c.filename, c.page, c.section_label, c.body,
                            bm25(ref_chunks_fts) AS _rank
@@ -487,6 +581,10 @@ class ExternalReferenceFTSIndex:
                     ORDER BY _rank ASC LIMIT ?""",
                 params,
             ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            conn.close()
 
         return [
             {
@@ -506,12 +604,37 @@ class ExternalReferenceFTSIndex:
     def stats(self) -> dict[str, Any]:
         p = self.index_path
         if not p or not p.exists():
-            return {"enabled": self.enabled, "chunks": 0, "books": 0, "size_bytes": 0}
-        with self._lock, self._connect() as conn:
+            return {
+                "enabled": self.enabled,
+                "chunks": 0,
+                "books": 0,
+                "size_bytes": 0,
+                "wal_enabled": False,
+                "multi_worker_safe": True,
+                "path": str(p) if p else "",
+            }
+        conn = self._connect(init_schema=False)
+        try:
             row = conn.execute("SELECT count(*) AS chunks, count(DISTINCT book_id) AS books FROM ref_chunks").fetchone()
+            jm = (conn.execute("PRAGMA journal_mode").fetchone() or ["delete"])[0]
             return {
                 "enabled": True,
                 "chunks": int(row["chunks"] or 0),
                 "books": int(row["books"] or 0),
                 "size_bytes": p.stat().st_size,
+                "wal_enabled": str(jm).lower() == "wal",
+                "multi_worker_safe": True,
+                "path": str(p),
             }
+        except sqlite3.OperationalError:
+            return {
+                "enabled": True,
+                "chunks": 0,
+                "books": 0,
+                "size_bytes": p.stat().st_size if p.exists() else 0,
+                "wal_enabled": False,
+                "multi_worker_safe": True,
+                "path": str(p),
+            }
+        finally:
+            conn.close()

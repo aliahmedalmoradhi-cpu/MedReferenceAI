@@ -1454,13 +1454,20 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
             if heading and subs_out:
                 sections_out.append({"heading": heading, "subheadings": subs_out})
 
+        public_agents_used = (
+            ["MedReference AI (Dual Review)"]
+            if consensus_mode == "multi_provider" and len(agent_opinions) >= 2
+            else ["MedReference AI"]
+        )
         result = {
             "mode": "consensus_summary",
             "topic": topic,
             "lang": lang,
             "direction": "ltr",
+            "engine": "MedReference AI",
+            "dual_review_executed": bool(consensus_mode == "multi_provider" and len(agent_opinions) >= 2),
             "consensus_mode": consensus_mode,
-            "agents_used": agents_used,
+            "agents_used": public_agents_used,
             "title": str(parsed.get("title") or topic).strip(),
             "subtitle": str(parsed.get("subtitle") or "").strip(),
             "executive_summary": str(parsed.get("executive_summary") or "").strip(),

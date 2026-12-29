@@ -1339,31 +1339,15 @@
   // =========================================================================
   // 11. Multi-Agent Second Opinion / Consensus Deep Medical Summary (LTR)
   // =========================================================================
-  const selectedConsensusAgents = new Set(["gemini", "openai", "claude"]);
+  const selectedConsensusAgents = new Set(["medref_ai"]);
   function renderConsensusAgents() {
     const box = $("consensusAgentsBox");
     if (!box) return;
     box.replaceChildren();
-    const configured = (window.aiProviders || []).map((p) => p.id);
-    const catalog = [
-      ["gemini", "Gemini"],
-      ["openai", "ChatGPT (OpenAI)"],
-      ["claude", "Claude (Anthropic)"],
-    ];
-    for (const [id, name] of catalog) {
-      const isAvail = configured.includes(id);
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "exam-chip" + (isAvail && selectedConsensusAgents.has(id) ? " active" : "");
-      btn.disabled = !isAvail;
-      btn.textContent = isAvail ? `✓ ${name}` : `${name} (${tr("أضف المفتاح", "Add API key")})`;
-      btn.onclick = () => {
-        if (selectedConsensusAgents.has(id)) selectedConsensusAgents.delete(id);
-        else selectedConsensusAgents.add(id);
-        renderConsensusAgents();
-      };
-      box.append(btn);
-    }
+    const badge = document.createElement("span");
+    badge.className = "exam-chip active";
+    badge.textContent = tr("✓ محرك MedReference AI الموحّد (مراجعة سريرية متعددة المنظور)", "✓ MedReference AI Unified Engine (Multi-Perspective Clinical Review)");
+    box.append(badge);
   }
 
   function renderConsensusSummary(res) {

@@ -111,3 +111,16 @@ Per Phase 2 instructions, none of the following were modified or started:
 - Changing database engine or hosting provider
 - Redesigning UI/UX
 - Activating OpenAI API or any paid service
+
+## Phase 6 — Unified MedReference AI Engine ($0), Arab Board/MRCP RAG & FTS5 Persistence (Completed on `dev/phase6-ai-engine-rag-fts5`)
+- **Checkpoint:** `checkpoint-before-phase6` @ `9523a8c`. Production `rebuild-v0-2` remains untouched at `c9b89ca`.
+- **Completed:**
+  1. Unified `MedReference AI Engine` (`medref_ai_engine.py`) running strictly on Gemini Free Tier (`$0`).
+  2. Future OpenAI dual-review architecture prepared and strictly disabled while `AI_FREE_TIER_ONLY=1`.
+  3. Zero provider names (Gemini/ChatGPT/OpenAI/Claude) exposed to end users in HTML/JS/API responses.
+  4. Arab Board / MRCP clinical RAG prompt with `evidence_levels`, `reference_discrepancies`, and medical synonym expansion.
+  5. Automated citation & page-number anti-hallucination verifier (`verify_claim_citations_and_pages`).
+  6. Admin-only AI Engine Usage Monitor (`GET /api/admin/ai-engine`, `/api/admin/settings`, `#adminAiUsageBox`).
+  7. Multi-worker FTS5 safety (WAL + `busy_timeout=15000` + `fcntl.flock`) & restart self-hydration (`ensure_hydrated_from_db`).
+  8. Hard Free-Tier Circuit Breaker halting calls at daily cap / HTTP 429 with zero paid fallback.
+- **Verification:** `67/67` pytest passed (including real PostgreSQL 16 circuit-breaker & 4-process FTS5 concurrency tests), `py_compile`, `node --check`, and `pip check` all clean.
