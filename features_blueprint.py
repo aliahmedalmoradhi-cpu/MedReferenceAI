@@ -240,6 +240,7 @@ Every quote MUST be copied verbatim (6-350 chars) from its cited passage id."""
             prompt,
             json.dumps({"topic": topic, "references": [b["title"] for b in target_books], "passages": passages}, ensure_ascii=False),
             board=True,
+            task="compare",
         )
         parsed = _extract_json_obj(raw)
         sources_out: list[dict] = []
@@ -395,6 +396,7 @@ Return ONLY valid JSON:
             prompt,
             json.dumps({"topic": topic, "count": count, "passages": passages}, ensure_ascii=False),
             board=True,
+            task="mcq",
         )
         parsed = _extract_json_obj(raw)
         mcqs = []
@@ -556,7 +558,12 @@ Return ONLY valid JSON:
   "vignette": "Opening patient presentation (age/sex/chief complaint + initial vitals) for the examinee",
   "examiner_prompt": "Step 1 examiner question (Focused History & Red Flags to ask)"
 }}"""
-            raw = generate_fn(prompt, json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False), board=True)
+            raw = generate_fn(
+                prompt,
+                json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False),
+                board=True,
+                task="osce",
+            )
             out = _extract_json_obj(raw)
             return jsonify(
                 step=1,
@@ -594,6 +601,7 @@ Return ONLY valid JSON:
                     ensure_ascii=False,
                 ),
                 board=True,
+                task="osce",
             )
             out = _extract_json_obj(raw)
             return jsonify(
@@ -621,6 +629,7 @@ Return ONLY valid JSON:
             prompt,
             json.dumps({"topic": topic, "transcript": history[-16:], "passages": passages}, ensure_ascii=False),
             board=True,
+            task="osce",
         )
         out = _extract_json_obj(raw)
         return jsonify(
@@ -1590,7 +1599,12 @@ Return ONLY valid JSON matching this exact flowchart schema:
 }}
 Provide 3 to 5 branches (set is_warning=true if a branch is an absolute contraindication)."""
 
-        raw = generate_fn(prompt, json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False), board=True)
+        raw = generate_fn(
+            prompt,
+            json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False),
+            board=True,
+            task="poster",
+        )
         poster = _extract_json_obj(raw)
         if not poster.get("branches"):
             return jsonify(error="تعذّر بناء الخوارزمية من المقاطع المسترجعة. حاول توضيح الموضوع. / Could not build algorithm poster."), 422

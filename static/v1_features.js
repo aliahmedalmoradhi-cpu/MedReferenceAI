@@ -1552,14 +1552,13 @@
       en: "AI & Search",
       shortAr: "البحث والذكاء",
       shortEn: "AI Search",
-      descAr: "5 أدوات ذكية للمراجع",
-      descEn: "5 smart reference tools",
+      descAr: "4 أدوات ذكية للمراجع",
+      descEn: "4 smart reference tools",
       modes: [
         { id: "ask", icon: "🔍", ar: "بحث موثّق", en: "Ask", descAr: "إجابة موثّقة بالصفحة", descEn: "Page-cited answers" },
         { id: "summary", icon: "🧬", ar: "ملخص وبوستر", en: "Summary & Poster", descAr: "تلخيص وبوستر خوارزمي", descEn: "Summary & flowchart poster" },
-        { id: "consensus", icon: "🧠", ar: "إجماع الوكلاء", en: "Consensus AI", descAr: "رأي ثاني (3 وكلاء)", descEn: "Multi-agent second opinion" },
         { id: "compare", icon: "⚖️", ar: "مقارنة المراجع", en: "Compare Refs", descAr: "اتفاق واختلاف الكتب", descEn: "Guideline vs textbook diff" },
-        { id: "slides", icon: "📊", ar: "عرض تقديمي", en: "Slides PPTX", descAr: "بوربوينت مصوّر جاهز", descEn: "Editable illustrated PPTX" },
+        { id: "slides", icon: "📊", ar: "عرض تقديمي", en: "Slides PPTX", descAr: "بوربوينت مصوّر احترافي", descEn: "Notebook-style visual PPTX" },
       ],
     },
     {

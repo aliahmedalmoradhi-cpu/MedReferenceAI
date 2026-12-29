@@ -930,6 +930,162 @@ def test_frontend_dom_integrity_cache_busting_and_admin_modals(v1_env):
     assert "window.tab" not in v1_txt
     assert "window.quizAt" not in v1_txt
     assert "groupBooksByCollection" in inline_js.split("function renderSlideBooksList")[1][:1200]
+    # Consensus tab is hidden from visible navigation (multi-model works silently behind the scenes)
+    nav_block = v1_txt.split("const NAV_GROUPS = [")[1].split("];")[0]
+    assert 'id: "consensus"' not in nav_block
+
+
+def test_silent_multi_model_task_router_and_failover(monkeypatch):
+    monkeypatch.setattr(
+        medref,
+        "available_ai_providers",
+        lambda: [
+            {"id": "gemini", "name": "Gemini", "configured": True},
+            {"id": "openai", "name": "OpenAI", "configured": True},
+            {"id": "claude", "name": "Claude", "configured": True},
+        ],
+    )
+    assert medref.select_provider_order(task="ask") == ["gemini", "openai", "claude"]
+    assert medref.select_provider_order(task="summary") == ["claude", "openai", "gemini"]
+    assert medref.select_provider_order(task="compare") == ["claude", "openai", "gemini"]
+    assert medref.select_provider_order(task="slides") == ["openai", "claude", "gemini"]
+    assert medref.select_provider_order(task="poster") == ["openai", "claude", "gemini"]
+
+    # Automatic silent failover: if first provider raises AIServiceError, next configured provider succeeds
+    called = []
+
+    def fake_single(prov, prompt, payload, board=False):
+        called.append(prov)
+        if prov == "openai":
+            raise medref.AIServiceError("rate limit")
+        return '{"ok": true}'
+
+    monkeypatch.setattr(medref, "_call_single_provider", fake_single)
+    out = medref.generate("sys", "{}", board=True, task="slides")
+    assert out == '{"ok": true}'
+    assert called == ["openai", "claude"]
+
+
+def test_notebooklm_style_5layout_pptx_and_all_11_medical_motifs():
+    from pptx import Presentation
+    from PIL import Image
+    from pptx_builder import _render_medical_illustration, VALID_MOTIFS
+
+    # All 11+ medical motifs render cleanly at 780x780 RGBA
+    for motif in VALID_MOTIFS:
+        buf = _render_medical_illustration(motif, (15, 38, 61), (13, 148, 136), (236, 250, 248))
+        im = Image.open(buf)
+        assert im.size == (780, 780)
+        assert im.mode == "RGBA"
+
+    sample_deck = {
+        "lang": "en",
+        "deck_title": "Infective Endocarditis Clinical Briefing",
+        "deck_subtitle": "Evidence-based diagnostic and therapeutic pathway",
+        "references_used": ["Davidson's Principles", "Harrison's Internal Medicine"],
+        "slides": [
+            {
+                "kicker": "OVERVIEW",
+                "title": "Pathophysiology & High-Risk Valves",
+                "layout": "split_visual",
+                "visual_theme": "cardio",
+                "key_stat": "MIC <= 0.125",
+                "key_stat_label": "Penicillin-sensitive threshold",
+                "bullets": [
+                    "Endothelial Injury: Turbulence exposes subendothelial collagen triggering sterile vegetations.",
+                    "Bacteremia Seeding: Viridans streptococci and S. aureus adhere to fibrin-platelet thrombi.",
+                    "Valvular Destruction: Leads to acute regurgitation and refractory heart failure.",
+                ],
+                "takeaway": "Early recognition of high-risk native and prosthetic valves prevents embolic complications.",
+                "citation": "Davidson · Page 82",
+            },
+            {
+                "kicker": "DIAGNOSTIC PILLARS",
+                "title": "Modified Duke Criteria Essentials",
+                "layout": "bento",
+                "visual_theme": "labs",
+                "bullets": [
+                    "Blood Cultures: Three separate sets drawn prior to empiric antibiotics.",
+                    "Echocardiography: TTE initially followed by TEE for prosthetic valves or abscess.",
+                    "Vascular Phenomena: Arterial emboli, septic pulmonary infarcts, Janeway lesions.",
+                    "Immunologic Signs: Osler nodes, Roth spots, glomerulonephritis, positive RF.",
+                ],
+                "takeaway": "Definite IE requires 2 major, 1 major + 3 minor, or 5 minor Duke criteria.",
+                "citation": "Harrison · Page 1044",
+            },
+            {
+                "kicker": "MANAGEMENT PATHWAY",
+                "title": "Stepwise Empiric & Targeted Therapy",
+                "layout": "timeline",
+                "visual_theme": "pharma",
+                "bullets": [
+                    "Obtain Cultures: Draw 3 sets from separate venipuncture sites immediately.",
+                    "Empiric IV Regimen: Start Vancomycin + Ceftriaxone for native valve IE.",
+                    "De-escalate Therapy: Tailor antibiotics to organism MIC for 4–6 weeks.",
+                    "Surgical Consult: Evaluate early for heart failure, abscess, or large vegetations.",
+                ],
+                "takeaway": "Never delay bactericidal IV therapy in unstable patients once cultures are drawn.",
+                "citation": "Davidson · Page 85",
+            },
+            {
+                "kicker": "THERAPY MATRIX",
+                "title": "Native vs Prosthetic Valve Regimens",
+                "layout": "comparison",
+                "visual_theme": "infectious",
+                "key_stat": "4–6 Weeks",
+                "key_stat_label": "Standard IV duration",
+                "bullets": ["Native vs Prosthetic comparison"],
+                "table": {
+                    "headers": ["Valve Type", "Empiric Regimen", "Duration"],
+                    "rows": [
+                        ["Native Valve", "Vancomycin + Ceftriaxone", "4 weeks"],
+                        ["Prosthetic Valve", "Vancomycin + Gentamicin + Rifampin", "6 weeks"],
+                    ],
+                },
+                "takeaway": "Prosthetic valve IE requires biofilm-active rifampin once bacteremia clears.",
+                "citation": "Harrison · Page 1051",
+            },
+            {
+                "kicker": "RED FLAGS & SURGERY",
+                "title": "Indications for Urgent Cardiac Surgery",
+                "layout": "spotlight",
+                "visual_theme": "emergency",
+                "key_stat": "> 10 mm",
+                "key_stat_label": "High embolic risk vegetation",
+                "bullets": [
+                    "Red Flag — Acute Heart Failure: Severe aortic or mitral regurgitation with pulmonary edema.",
+                    "Uncontrolled Infection: Persistent fever/bacteremia > 5–7 days or perivalvular abscess.",
+                    "Embolic Prevention: Left-sided vegetations > 10 mm after prior embolic event.",
+                ],
+                "takeaway": "Early multidisciplinary endocarditis team consultation reduces mortality.",
+                "citation": "Davidson · Page 86",
+            },
+        ],
+        "sources": [
+            {"title": "Davidson's Principles", "filename": "davidson.pdf", "page": 82, "citation": "Davidson · Page 82"},
+            {"title": "Harrison's Internal Medicine", "filename": "harrison.pdf", "page": 1044, "citation": "Harrison · Page 1044"},
+        ],
+    }
+
+    buf, fname = build_topic_presentation_pptx(sample_deck, "Infective Endocarditis")
+    assert fname.endswith(".pptx")
+    prs = Presentation(buf)
+    assert len(prs.slides) == 7  # Cover + 5 varied content layouts + References
+    # Every slide (Cover + 5 content) has an embedded medical illustration PICTURE (shape_type == 13)
+    for si in range(6):
+        assert any(sh.shape_type == 13 for sh in prs.slides[si].shapes), f"Slide {si} missing medical illustration"
+    # Comparison slide (index 4) has a real native PowerPoint table!
+    assert any(sh.has_table for sh in prs.slides[4].shapes)
+    # Zero speaker notes on ALL slides!
+    assert all(not s.has_notes_slide for s in prs.slides)
+    # Hero stat and takeaway rendered on split_visual slide
+    s1_txt = "\n".join(sh.text for sh in prs.slides[1].shapes if sh.has_text_frame)
+    assert "MIC <= 0.125" in s1_txt
+    assert "CLINICAL TAKEAWAY" in s1_txt
+    # Final References slide contains both citations
+    ref_txt = "\n".join(sh.text for sh in prs.slides[6].shapes if sh.has_text_frame)
+    assert "Davidson · Page 82" in ref_txt
+    assert "Harrison · Page 1044" in ref_txt
 
 
 
