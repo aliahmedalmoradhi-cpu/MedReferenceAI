@@ -4,6 +4,28 @@ All notable changes to MedReference AI are documented in this file.
 
 ---
 
+## [Unreleased — Phase 3 P1] (`dev/phase3-p1-performance-accounts`) — 2026-12-29
+> **Status:** Tested in isolated environment & local PostgreSQL 16 only. **NOT merged to `rebuild-v0-2` and NOT deployed to Production.**
+
+### Database, Performance & Concurrency
+- **Connection Pooling (`app.py`, `requirements.txt`):** Added fork-safe per-process `psycopg_pool.ConnectionPool` (`min_size=1`, `max_size=8`, `check_connection`) — **36.2x faster** on 50-query PostgreSQL 16 benchmark (`968.1 ms → 26.7 ms`).
+- **Performance Indexes (`app.py`):** Added 7 non-destructive `CREATE INDEX IF NOT EXISTS` indexes across `chunks(book, page)`, `usage(day)`, `mcq_reviews`, `question_feedback`, `upgrade_requests`, `password_resets`, and `quota_requests`.
+- **Multi-Worker DB-Backed Quota Deduplication (`app.py`, `features_blueprint.py`):** Persisted `X-Request-Id` deduplication in `medref_private.quota_requests` so retries across multiple Gunicorn workers never double-charge daily quotas.
+- **AI Timeouts, Gzip & Gunicorn Tuning (`app.py`, `Dockerfile`):** Raised configurable `GEMINI_TIMEOUT_SEC` and `CLAUDE_TIMEOUT_SEC` defaults to `90s`, enabled `Accept-Encoding: gzip` + `Connection: keep-alive` + short `429` retry, and tuned Gunicorn defaults to `2 workers × 4 threads`, `180s` timeout, `keep-alive 5s`.
+- **Dependency Hygiene (`requirements.txt`):** Explicitly declared `Pillow>=10.4,<14` (required by `pptx_builder.py`) and `psycopg-pool>=3.2,<4`; verified `pip check` clean.
+
+### Accounts, Security & Restore Safety
+- **Account Disable / Re-enable & Immediate Session Revocation (`app.py`):** Added `users.disabled` / `disabled_at`, immediate revocation of all sessions via `generation=generation+1`, `POST /api/admin/users/<id>/revoke-sessions`, self-disable/last-admin protection, and Admin UI toggle.
+- **Secure Password Reset & Self Password Change (`app.py`):** Added `password_resets` (SHA-256 hashed 60-min single-use tokens), `POST /api/admin/users/<id>/reset-token`, rate-limited `POST /api/auth/reset-password`, `POST /api/auth/change-password`, and collapsible login reset UI.
+- **Destructive Production Restore Guard (`scripts/restore_supabase_db.sh`):** Hard-blocks `pg_restore --clean` against any non-local / Supabase host (or matching `DATABASE_URL`) unless both `ALLOW_DESTRUCTIVE_PROD_RESTORE=YES_I_UNDERSTAND_DATA_LOSS` and `CONFIRM_TARGET_HOST=<host>` are explicitly set.
+
+### Storage Efficiency & Mobile Speed
+- **Zero-Regression Storage Optimization (`app.py`, `storage_backend.py`):** Eliminated unused 4096-float32 `chunks.vec` bytea in non-semantic `local` mode (`100%` vector bloat reduction, zero search impact), added transparent lossless `MREFZ1` zlib compression in `StorageBackend` (when saving `>=10%`), and added read-only `GET /api/admin/storage-stats`.
+- **Mobile & Weak-Internet Acceleration (`app.py`):** Enabled built-in HTTP gzip compression for HTML/JS/CSS/JSON (`>73%` smaller payloads), immutable 1-year caching for versioned `/static/...?v=...` assets, mobile `touch-action: manipulation`, and automatic frontend `X-Request-Id` headers.
+- **Phase 4 Preparation:** Authored `PHASE4_STORAGE_PLAN.md` (`10–20 GB → 1 TB+` Cloudflare R2 / Backblaze B2 blueprint).
+
+---
+
 ## [Unreleased — Phase 2 P0] (`dev/phase2-p0-security-stability`) — 2026-12-29
 > **Status:** Tested in isolated environment only. **NOT merged to `rebuild-v0-2` and NOT deployed to Production.**
 

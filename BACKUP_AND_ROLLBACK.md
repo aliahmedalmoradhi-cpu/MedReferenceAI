@@ -2,8 +2,10 @@
 
 **Date:** 2026-12-29  
 **Pre-Phase-2 Git Checkpoint Tag:** `checkpoint-before-phase2-p0` (`c9b89ca`)  
+**Pre-Phase-3 Git Checkpoint Tag:** `checkpoint-before-phase3-p1` (`003aa87`)  
 **Production Branch (Untouched):** `rebuild-v0-2` (`c9b89ca`)  
-**Development Branch:** `dev/phase2-p0-security-stability` (`54620f0`)
+**Phase 3 Development Branch:** `dev/phase3-p1-performance-accounts`  
+**Production Restore Guard (`scripts/restore_supabase_db.sh`):** Hard-blocks destructive `pg_restore --clean` against any non-local / Supabase host (or matching `DATABASE_URL`) unless both `ALLOW_DESTRUCTIVE_PROD_RESTORE=YES_I_UNDERSTAND_DATA_LOSS` and `CONFIRM_TARGET_HOST=<exact_host>` are explicitly provided.
 
 ---
 

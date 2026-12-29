@@ -108,25 +108,43 @@ def register_v1_features(
         return raw_id if raw_id and re.fullmatch(r"[A-Za-z0-9._:-]+", raw_id) else ""
 
     def _consume_daily_quota(conn, user_row, endpoint_key: str) -> tuple[bool, str, int, bool, tuple | None]:
-        """Atomically reserve 1 daily quota unit before calling AI, with X-Request-Id retry protection.
+        """Atomically reserve 1 daily quota unit before calling AI, with multi-worker X-Request-Id dedup.
 
+        Uses PostgreSQL `quota_requests` across Gunicorn workers (falling back to local lock in unit tests).
         Returns (allowed, day, quota_limit, charged, idem_key).
         """
         day = date.today().isoformat()
         quota = plan_limits_fn(user_row)["daily_quota"]
         req_id = _current_request_id()
         idem_key = (int(user_row["id"]), endpoint_key, req_id) if req_id else None
-        now = time.monotonic()
+        db_idem = f"{int(user_row['id'])}:{endpoint_key}:{req_id}"[:220] if req_id else ""
+        now_mono = time.monotonic()
+        now_epoch = int(time.time())
+        db_dedup_used = False
 
-        if idem_key is not None:
+        if db_idem:
+            try:
+                cutoff_epoch = now_epoch - int(_IDEM_TTL_SEC)
+                claimed = conn.execute(
+                    "INSERT INTO quota_requests(idem_key,owner_id,day,created_at) VALUES(%s,%s,%s,%s) "
+                    "ON CONFLICT(idem_key) DO UPDATE SET owner_id=EXCLUDED.owner_id, day=EXCLUDED.day, created_at=EXCLUDED.created_at "
+                    "WHERE quota_requests.created_at < %s RETURNING idem_key",
+                    (db_idem, user_row["id"], day, now_epoch, cutoff_epoch),
+                ).fetchone()
+                db_dedup_used = True
+                if not claimed:
+                    return True, day, quota, False, idem_key
+            except AssertionError:
+                db_dedup_used = False
+
+        if idem_key is not None and not db_dedup_used:
             with _idem_lock:
-                # Prune expired entries lazily
                 if len(_idem_seen) > _IDEM_MAX_ENTRIES:
-                    cutoff = now - _IDEM_TTL_SEC
+                    cutoff = now_mono - _IDEM_TTL_SEC
                     for k in [kk for kk, ts in _idem_seen.items() if ts < cutoff]:
                         _idem_seen.pop(k, None)
                 seen_at = _idem_seen.get(idem_key)
-                if seen_at is not None and (now - seen_at) <= _IDEM_TTL_SEC:
+                if seen_at is not None and (now_mono - seen_at) <= _IDEM_TTL_SEC:
                     return True, day, quota, False, idem_key
 
         row = conn.execute(
@@ -135,26 +153,38 @@ def register_v1_features(
             (user_row["id"], day, quota),
         ).fetchone()
         if not row:
+            if db_dedup_used and db_idem:
+                try:
+                    conn.execute("DELETE FROM quota_requests WHERE idem_key=%s", (db_idem,))
+                except Exception:
+                    pass
             return False, day, quota, False, idem_key
 
-        if idem_key is not None:
+        if idem_key is not None and not db_dedup_used:
             with _idem_lock:
-                _idem_seen[idem_key] = now
+                _idem_seen[idem_key] = now_mono
         return True, day, quota, True, idem_key
 
     def _refund_daily_quota(user_row, day: str, charged: bool, idem_key: tuple | None) -> None:
-        """Refund reserved quota when an upstream AI call fails (never penalize users for provider errors)."""
+        """Refund reserved quota when an upstream AI call fails and clear multi-worker idempotency key."""
+        db_idem = f"{idem_key[0]}:{idem_key[1]}:{idem_key[2]}"[:220] if idem_key is not None else ""
         if idem_key is not None:
             with _idem_lock:
                 _idem_seen.pop(idem_key, None)
-        if not charged:
+        if not charged and not db_idem:
             return
         try:
             with db_fn() as conn:
-                conn.execute(
-                    "UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
-                    (user_row["id"], day),
-                )
+                if db_idem:
+                    try:
+                        conn.execute("DELETE FROM quota_requests WHERE idem_key=%s", (db_idem,))
+                    except AssertionError:
+                        pass
+                if charged:
+                    conn.execute(
+                        "UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
+                        (user_row["id"], day),
+                    )
         except Exception:
             pass
 

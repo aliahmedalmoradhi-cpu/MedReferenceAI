@@ -9,7 +9,32 @@
 from __future__ import annotations
 
 import os
+import zlib
 from typing import Any
+
+
+_ZLIB_MAGIC = b"MREFZ1"
+_COMPRESS_MIN_BYTES = 2048
+
+
+def compress_db_blob(raw: bytes) -> bytes:
+    """Losslessly compress a PostgreSQL bytea payload only when it saves >=10% space."""
+    if not raw or len(raw) < _COMPRESS_MIN_BYTES or raw.startswith(_ZLIB_MAGIC):
+        return raw
+    # Skip already-compressed formats (gzip, png, jpeg, zip/docx)
+    if raw[:2] in (b"\x1f\x8b", b"\xff\xd8", b"PK") or raw[:4] == b"\x89PNG":
+        return raw
+    compressed = zlib.compress(raw, level=6)
+    if len(compressed) + len(_ZLIB_MAGIC) < int(len(raw) * 0.90):
+        return _ZLIB_MAGIC + compressed
+    return raw
+
+
+def decompress_db_blob(blob: bytes) -> bytes:
+    """Transparently unpack MREFZ1-compressed blobs; pass legacy raw bytes unchanged."""
+    if blob.startswith(_ZLIB_MAGIC):
+        return zlib.decompress(blob[len(_ZLIB_MAGIC):])
+    return blob
 
 
 class StorageError(RuntimeError):
@@ -101,7 +126,7 @@ class StorageBackend:
     ) -> tuple[bytes, str | None]:
         """Persist file bytes and return `(db_bytes_to_store, gcs_uri_or_none)`."""
         if not self.enabled:
-            return raw, None
+            return compress_db_blob(raw), None
         blob_name = self.build_blob_name(
             scope=scope, owner_id=owner_id, digest=digest, extension=extension
         )
@@ -136,7 +161,7 @@ class StorageBackend:
         if db_blob is not None:
             raw = bytes(db_blob)
             if raw:
-                return raw
+                return decompress_db_blob(raw)
         return None
 
     def delete_object(self, gcs_uri: str | None) -> bool:

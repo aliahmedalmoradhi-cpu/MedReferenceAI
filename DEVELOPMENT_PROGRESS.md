@@ -2,8 +2,26 @@
 
 **Last Updated:** 2026-12-29  
 **Production Branch (Untouched):** `rebuild-v0-2` @ `c9b89ca` (`https://bashar2584-medreferenceai.hf.space/`)  
-**Active Development Branch:** `dev/phase2-p0-security-stability` (branched from tag `checkpoint-before-phase2-p0` @ `c9b89ca`)  
-**Current Phase:** Phase 2 — Critical Security, Stability & Data Protection (**P0 ONLY**) — **Completed in Isolated Testing; Awaiting User Approval for Production Deployment**
+**Phase 2 (P0) Checkpoint:** `checkpoint-before-phase3-p1` @ `003aa87`  
+**Active Phase 3 (P1) Branch:** `dev/phase3-p1-performance-accounts`  
+**Current Phase:** Phase 3 — Performance, Multi-Worker Stability, Account Lifecycle & Storage Optimization (**P1**) — **Completed in Isolated Testing; Awaiting User Approval for Deployment / Phase 4**
+
+---
+
+## 0. Phase 3 (P1) Completion Summary
+
+| Task | Status | Key Result |
+| --- | --- | --- |
+| 1. P0 Preservation + Destructive Prod Restore Guard | Done | `scripts/restore_supabase_db.sh` blocks remote/Supabase destructive restores by default; verified by subprocess test. Live Supabase dump blocked by missing `DATABASE_URL` on VM (recorded as pre-deploy gate). |
+| 2. `psycopg-pool` + Query/Index Tuning | Done | Fork-safe `ConnectionPool` + 7 new indexes; **36.2x faster** on 50-query PostgreSQL 16 benchmark (`968.1 ms → 26.7 ms`). |
+| 3. Gemini/Claude Speed, 90s Timeout & Gunicorn Workers | Done | `GEMINI_TIMEOUT_SEC=90`, `CLAUDE_TIMEOUT_SEC=90`, gzip response decode, keep-alive, Gunicorn `2 workers × 4 threads` (`180s` timeout). |
+| 4. Multi-Worker Safe Quotas & Dedup | Done | DB-backed `medref_private.quota_requests` verified across 2 simultaneous OS worker processes on PostgreSQL 16 (strictly 1 charge). |
+| 5. `Pillow` & Dependency Compatibility | Done | Added `Pillow>=10.4,<14` & `psycopg-pool>=3.2,<4` to `requirements.txt`; `pip check` reports 0 conflicts. |
+| 6. Password Reset, Account Disable/Enable & Session Revocation | Done | Full backend + Admin/Login UI + immediate cross-device session revocation (`generation+1`), verified end-to-end on real PG 16. |
+| 7. Reduce Duplicate/Bloat Storage (Zero Search Impact) | Done | Empty `0 B` `chunks.vec` in non-semantic local mode (`100%` vector bloat saved), lossless `MREFZ1` blob compression (`~98%` on text), read-only `/api/admin/storage-stats`. |
+| 8. Mobile/Tablet/Weak-Internet Speed | Done | HTTP gzip compression (`73.6%` smaller HTML, `>75%` smaller JS), immutable 1-year caching for versioned `/static/`, `touch-action: manipulation`, auto `X-Request-Id`. |
+| 9. Phase 4 Storage Plan (`10–20 GB → 1 TB+`) | Done | Documented in `PHASE4_STORAGE_PLAN.md` (Cloudflare R2 / Backblaze B2 zero-downtime migration). |
+| 10. Full Tests & Benchmarks | Done | `54/54` pytest passed (incl. real PG 16), `py_compile`, `node --check`, `pip check`. |
 
 ---
 

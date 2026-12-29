@@ -22,6 +22,5 @@ USER appuser
 
 EXPOSE 8080
 
-# Cloud Run injects $PORT (default 8080). Use a single worker with threads to keep memory bounded
-# while handling OCR / PDF uploads with generous request timeout.
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-8080} --workers ${GUNICORN_WORKERS:-1} --threads ${GUNICORN_THREADS:-4} --timeout 300 app:app"]
+# Default 2 workers x 4 threads balances concurrency and memory (~350 MB RSS) with 180s timeout for AI/OCR.
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-8080} --workers ${GUNICORN_WORKERS:-2} --threads ${GUNICORN_THREADS:-4} --timeout ${GUNICORN_TIMEOUT:-180} --graceful-timeout 30 --keep-alive 5 app:app"]

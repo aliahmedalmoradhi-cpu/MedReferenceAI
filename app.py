@@ -5,6 +5,8 @@ Educational pilot only.
 """
 from __future__ import annotations
 
+import atexit
+import gzip
 import hashlib
 
 import json
@@ -394,6 +396,10 @@ from urllib.parse import quote
 import psycopg
 from psycopg.rows import dict_row
 import zlib
+try:
+    from psycopg_pool import ConnectionPool as _PgConnectionPool
+except ImportError:  # pragma: no cover - fallback when psycopg_pool is absent
+    _PgConnectionPool = None
 
 DB_URI = os.environ.get("DATABASE_URL", "").strip()
 if not DB_URI.startswith(("postgres://", "postgresql://")) and os.getenv("MEDREF_SKIP_DB_INIT") != "1":
@@ -407,8 +413,88 @@ if "[YOUR-PASSWORD]" in DB_URI or "[YOUR-DATABASE-PASSWORD]" in DB_URI:
 
 app.config["SESSION_COOKIE_NAME"] = "medref_pg_v4"
 
+_DB_POOL_LOCK = threading.Lock()
+_DB_POOL = None
+_DB_POOL_PID = None
+_DB_POOL_URI = None
+
+
+def close_db_pool() -> None:
+    """Close active psycopg connection pool cleanly (process exit / tests)."""
+    global _DB_POOL, _DB_POOL_PID, _DB_POOL_URI
+    with _DB_POOL_LOCK:
+        pool = _DB_POOL
+        _DB_POOL = None
+        _DB_POOL_PID = None
+        _DB_POOL_URI = None
+    if pool is not None:
+        try:
+            pool.close()
+        except Exception:
+            pass
+
+
+atexit.register(close_db_pool)
+
+
+def _get_db_pool():
+    """Return a per-process psycopg_pool.ConnectionPool tuned for Supabase poolers."""
+    global _DB_POOL, _DB_POOL_PID, _DB_POOL_URI
+    if _PgConnectionPool is None or os.getenv("DB_DISABLE_POOL") == "1":
+        return None
+    cur_pid = os.getpid()
+    if _DB_POOL is not None and _DB_POOL_PID == cur_pid and _DB_POOL_URI == DB_URI:
+        return _DB_POOL
+    with _DB_POOL_LOCK:
+        if _DB_POOL is not None and _DB_POOL_PID == cur_pid and _DB_POOL_URI == DB_URI:
+            return _DB_POOL
+        if _DB_POOL is not None and _DB_POOL_PID == cur_pid:
+            try:
+                _DB_POOL.close()
+            except Exception:
+                pass
+        sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
+        min_size = max(1, min(4, int(os.getenv("DB_POOL_MIN", "1"))))
+        max_size = max(min_size, min(20, int(os.getenv("DB_POOL_MAX", "8"))))
+        _DB_POOL = _PgConnectionPool(
+            conninfo=DB_URI,
+            min_size=min_size,
+            max_size=max_size,
+            timeout=12.0,
+            max_lifetime=600.0,
+            max_idle=180.0,
+            check=_PgConnectionPool.check_connection,
+            kwargs={
+                "sslmode": sslmode,
+                "connect_timeout": 12,
+                "row_factory": dict_row,
+                "prepare_threshold": None,
+            },
+            open=True,
+        )
+        _DB_POOL_PID = cur_pid
+        _DB_POOL_URI = DB_URI
+        return _DB_POOL
+
+
 @contextmanager
 def db():
+    pool = None
+    try:
+        pool = _get_db_pool()
+    except (psycopg.Error, ValueError, RuntimeError):
+        raise RuntimeError("Database unavailable. Check the pooler URI and password.") from None
+
+    if pool is not None:
+        try:
+            with pool.connection(timeout=12.0) as connection:
+                with connection:
+                    connection.execute("SET LOCAL search_path TO pg_catalog, medref_private")
+                    yield connection
+            return
+        except psycopg.Error:
+            raise RuntimeError("Database unavailable. Check the pooler URI and password.") from None
+
     sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
     try:
         connection = psycopg.connect(DB_URI, sslmode=sslmode, connect_timeout=12,
@@ -456,8 +542,23 @@ def initialize_database():
         conn.execute("""
             CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY,value text NOT NULL);
             ALTER TABLE users ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'doctor';
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled int NOT NULL DEFAULT 0;
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_at bigint NOT NULL DEFAULT 0;
             UPDATE users SET role='admin' WHERE admin=1 AND role<>'admin';
             UPDATE users SET role='doctor' WHERE role NOT IN ('doctor','researcher','admin');
+            CREATE TABLE IF NOT EXISTS password_resets(
+              token_hash text PRIMARY KEY,
+              user_id bigint REFERENCES users(id) ON DELETE CASCADE,
+              expires_at bigint NOT NULL,
+              used_at bigint NOT NULL DEFAULT 0,
+              created_by bigint);
+            CREATE INDEX IF NOT EXISTS password_resets_user_idx ON password_resets(user_id, expires_at);
+            CREATE TABLE IF NOT EXISTS quota_requests(
+              idem_key text PRIMARY KEY,
+              owner_id bigint REFERENCES users(id) ON DELETE CASCADE,
+              day date NOT NULL,
+              created_at bigint NOT NULL);
+            CREATE INDEX IF NOT EXISTS quota_requests_created_idx ON quota_requests(created_at);
             ALTER TABLE books
               ADD COLUMN IF NOT EXISTS owner_id bigint REFERENCES users(id) ON DELETE CASCADE,
               ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT 'public',
@@ -473,6 +574,8 @@ def initialize_database():
               ON books(scope, COALESCE(owner_id, 0), digest);
             CREATE INDEX IF NOT EXISTS books_visibility_idx ON books(scope, owner_id);
             ALTER TABLE chunks ADD COLUMN IF NOT EXISTS section_label text NOT NULL DEFAULT '';
+            CREATE INDEX IF NOT EXISTS chunks_book_page_idx ON chunks(book, page);
+            CREATE INDEX IF NOT EXISTS usage_day_idx ON usage(day);
         """)
         install(conn)
         conn.execute("""CREATE TABLE IF NOT EXISTS bank_items(
@@ -502,6 +605,7 @@ def initialize_database():
             status text NOT NULL DEFAULT 'pending',
             admin_reply text NOT NULL DEFAULT '',
             created_at bigint NOT NULL DEFAULT 0);
+          CREATE INDEX IF NOT EXISTS question_feedback_status_idx ON question_feedback(status, id DESC);
           CREATE TABLE IF NOT EXISTS mcq_reviews(
             id bigserial PRIMARY KEY,
             owner_id bigint REFERENCES users(id) ON DELETE CASCADE,
@@ -514,6 +618,7 @@ def initialize_database():
             last_wrong int NOT NULL DEFAULT 0,
             created_at bigint NOT NULL DEFAULT 0,
             UNIQUE(owner_id, question_hash));
+          CREATE INDEX IF NOT EXISTS mcq_reviews_due_idx ON mcq_reviews(owner_id, next_review_at, last_wrong);
           CREATE TABLE IF NOT EXISTS upgrade_requests(
             id bigserial PRIMARY KEY,
             user_id bigint REFERENCES users(id) ON DELETE CASCADE,
@@ -522,6 +627,7 @@ def initialize_database():
             status text NOT NULL DEFAULT 'pending',
             created_at bigint NOT NULL DEFAULT 0,
             resolved_at bigint NOT NULL DEFAULT 0);
+          CREATE INDEX IF NOT EXISTS upgrade_requests_status_idx ON upgrade_requests(status, id DESC);
           CREATE TABLE IF NOT EXISTS support_messages(
             id bigserial PRIMARY KEY,
             user_id bigint REFERENCES users(id) ON DELETE CASCADE,
@@ -676,23 +782,42 @@ def _extract_request_id() -> str:
 
 
 def reserve_daily_quota(conn, user_row, endpoint_key: str, quota: int) -> tuple[bool, str, bool, tuple | None]:
-    """Atomically reserve 1 daily quota unit with X-Request-Id retry deduplication.
+    """Atomically reserve 1 daily quota unit with multi-worker X-Request-Id deduplication.
 
+    Uses PostgreSQL `quota_requests` across Gunicorn workers (falling back to local lock in unit tests).
     Returns (allowed, day, charged, idem_key).
     """
     day = date.today().isoformat()
     req_id = _extract_request_id()
     idem_key = (int(user_row["id"]), endpoint_key, req_id) if req_id else None
-    now = time.monotonic()
+    db_idem = f"{int(user_row['id'])}:{endpoint_key}:{req_id}"[:220] if req_id else ""
+    now_mono = time.monotonic()
+    now_epoch = int(time.time())
+    db_dedup_used = False
 
-    if idem_key is not None:
+    if db_idem:
+        try:
+            cutoff_epoch = now_epoch - int(_QUOTA_IDEM_TTL_SEC)
+            claimed = conn.execute(
+                "INSERT INTO quota_requests(idem_key,owner_id,day,created_at) VALUES(%s,%s,%s,%s) "
+                "ON CONFLICT(idem_key) DO UPDATE SET owner_id=EXCLUDED.owner_id, day=EXCLUDED.day, created_at=EXCLUDED.created_at "
+                "WHERE quota_requests.created_at < %s RETURNING idem_key",
+                (db_idem, user_row["id"], day, now_epoch, cutoff_epoch),
+            ).fetchone()
+            db_dedup_used = True
+            if not claimed:
+                return True, day, False, idem_key
+        except AssertionError:
+            db_dedup_used = False
+
+    if idem_key is not None and not db_dedup_used:
         with _QUOTA_IDEM_LOCK:
             if len(_QUOTA_IDEM_SEEN) > _QUOTA_IDEM_MAX_ENTRIES:
-                cutoff = now - _QUOTA_IDEM_TTL_SEC
+                cutoff = now_mono - _QUOTA_IDEM_TTL_SEC
                 for k in [kk for kk, ts in _QUOTA_IDEM_SEEN.items() if ts < cutoff]:
                     _QUOTA_IDEM_SEEN.pop(k, None)
             seen_at = _QUOTA_IDEM_SEEN.get(idem_key)
-            if seen_at is not None and (now - seen_at) <= _QUOTA_IDEM_TTL_SEC:
+            if seen_at is not None and (now_mono - seen_at) <= _QUOTA_IDEM_TTL_SEC:
                 return True, day, False, idem_key
 
     row = conn.execute(
@@ -701,26 +826,38 @@ def reserve_daily_quota(conn, user_row, endpoint_key: str, quota: int) -> tuple[
         (user_row["id"], day, quota),
     ).fetchone()
     if not row:
+        if db_dedup_used and db_idem:
+            try:
+                conn.execute("DELETE FROM quota_requests WHERE idem_key=%s", (db_idem,))
+            except Exception:
+                pass
         return False, day, False, idem_key
 
-    if idem_key is not None:
+    if idem_key is not None and not db_dedup_used:
         with _QUOTA_IDEM_LOCK:
-            _QUOTA_IDEM_SEEN[idem_key] = now
+            _QUOTA_IDEM_SEEN[idem_key] = now_mono
     return True, day, True, idem_key
 
 
 def refund_daily_quota(user_row, day: str, charged: bool, idem_key: tuple | None) -> None:
-    """Refund a reserved quota unit on AI service failure and clear retry key."""
+    """Refund a reserved quota unit on AI service failure and clear multi-worker retry key."""
+    db_idem = f"{idem_key[0]}:{idem_key[1]}:{idem_key[2]}"[:220] if idem_key is not None else ""
     if idem_key is not None:
         with _QUOTA_IDEM_LOCK:
             _QUOTA_IDEM_SEEN.pop(idem_key, None)
-    if not charged:
+    if not charged and not db_idem:
         return
     with db() as conn:
-        conn.execute(
-            "UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
-            (user_row["id"], day),
-        )
+        if db_idem:
+            try:
+                conn.execute("DELETE FROM quota_requests WHERE idem_key=%s", (db_idem,))
+            except AssertionError:
+                pass
+        if charged:
+            conn.execute(
+                "UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
+                (user_row["id"], day),
+            )
 
 
 def can_manage_book(user_row, book_row) -> bool:
@@ -810,7 +947,10 @@ def current_user():
     if not user_id:
         return None
     with db() as conn:
-        return conn.execute("SELECT * FROM users WHERE id=%s AND generation=%s", (user_id,session.get("gen"))).fetchone()
+        row = conn.execute("SELECT * FROM users WHERE id=%s AND generation=%s", (user_id, session.get("gen"))).fetchone()
+    if not row or row.get("disabled"):
+        return None
+    return row
 
 
 def require_auth(admin: bool = False, roles: tuple[str, ...] | None = None, pro: bool = False):
@@ -872,6 +1012,23 @@ def openai_client() -> OpenAI:
     return OpenAI(timeout=60, max_retries=1)
 
 
+def _ai_timeout(env_var: str, default_sec: int = 90) -> int:
+    try:
+        return max(15, min(180, int(os.getenv(env_var, str(default_sec)))))
+    except ValueError:
+        return default_sec
+
+
+def _read_json_http_response(response) -> dict:
+    """Decode JSON HTTP response transparently supporting gzip compression."""
+    raw = response.read()
+    headers = getattr(response, "headers", None)
+    enc = (headers.get("Content-Encoding") or "").lower() if headers else ""
+    if "gzip" in enc or (len(raw) >= 2 and raw[:2] == b"\x1f\x8b"):
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
 def gemini_request(model: str, method: str, payload: dict) -> dict:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key or api_key.startswith(("Bearer ", "ya29.")):
@@ -879,33 +1036,40 @@ def gemini_request(model: str, method: str, payload: dict) -> dict:
     model = model.strip().removeprefix("models/")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", model):
         raise AIServiceError("Invalid Gemini model name.")
+    timeout_sec = _ai_timeout("GEMINI_TIMEOUT_SEC", 90)
     req = Request(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:{method}",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        headers={
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept-Encoding": "gzip",
+            "Connection": "keep-alive",
+        },
         method="POST",
     )
     # Retry explicit transient responses only. Never log prompt, key or raw response.
     started = time.monotonic()
     for attempt in range(3):
         try:
-            with urlopen(req, timeout=35) as response:
-                return json.load(response)
+            with urlopen(req, timeout=timeout_sec) as response:
+                return _read_json_http_response(response)
         except HTTPError as exc:
             code = exc.code
             wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
             exc.close()
-            if code in (500, 502, 503, 504):
+            if code in (500, 502, 503, 504) or (code == 429 and wait.isascii() and wait.isdigit() and int(wait) <= 4 and attempt == 0):
                 delay = 2 ** attempt + secrets.randbelow(250) / 1000
                 if wait:
                     delay = max(delay, int(wait)) if wait.isascii() and wait.isdigit() and len(wait) < 5 else 60
-                if attempt < 2 and time.monotonic() - started + delay < 12:
+                if attempt < 2 and time.monotonic() - started + delay < 18:
                     app.logger.warning("Gemini HTTP %d, retry %d/2", code, attempt + 1)
                     time.sleep(delay)
                     continue
-                raise AIServiceError(
-                    f"Gemini غير متاح مؤقتًا ({code}). انتظر دقيقة ثم حاول مجددًا. / Temporarily unavailable."
-                ) from None
+                if code != 429:
+                    raise AIServiceError(
+                        f"Gemini غير متاح مؤقتًا ({code}). انتظر دقيقة ثم حاول مجددًا. / Temporarily unavailable."
+                    ) from None
             message = {
                 400: "طلب Gemini غير صالح. راجع إعدادات النموذج والمفتاح.",
                 401: "تعذّر التحقق من مفتاح Gemini.",
@@ -997,6 +1161,7 @@ def claude_request(prompt: str, payload: str, board: bool = False) -> str:
     model = get_ai_model("claude_model")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", model):
         raise AIServiceError("Invalid Claude model name.")
+    timeout_sec = _ai_timeout("CLAUDE_TIMEOUT_SEC", 90)
     body = {
         "model": model,
         "max_tokens": 7200 if board else 3000,
@@ -1010,6 +1175,8 @@ def claude_request(prompt: str, payload: str, board: bool = False) -> str:
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
             "Content-Type": "application/json",
+            "Accept-Encoding": "gzip",
+            "Connection": "keep-alive",
         },
         method="POST",
     )
@@ -1017,21 +1184,25 @@ def claude_request(prompt: str, payload: str, board: bool = False) -> str:
     data = None
     for attempt in range(2):
         try:
-            with urlopen(req, timeout=45) as response:
-                data = json.load(response)
+            with urlopen(req, timeout=timeout_sec) as response:
+                data = _read_json_http_response(response)
             break
         except HTTPError as exc:
             code = exc.code
+            wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
             exc.close()
-            if code in (500, 502, 503, 504, 529):
+            if code in (500, 502, 503, 504, 529) or (code == 429 and wait.isascii() and wait.isdigit() and int(wait) <= 4 and attempt == 0):
                 delay = 2 ** attempt + secrets.randbelow(250) / 1000
-                if attempt < 1 and time.monotonic() - started + delay < 10:
+                if wait and wait.isascii() and wait.isdigit() and len(wait) < 5:
+                    delay = max(delay, int(wait))
+                if attempt < 1 and time.monotonic() - started + delay < 15:
                     app.logger.warning("Claude HTTP %d, retry 1/1", code)
                     time.sleep(delay)
                     continue
-                raise AIServiceError(
-                    f"Claude غير متاح مؤقتًا ({code}). حاول مرة أخرى بعد لحظات. / Claude temporarily unavailable."
-                ) from None
+                if code != 429:
+                    raise AIServiceError(
+                        f"Claude غير متاح مؤقتًا ({code}). حاول مرة أخرى بعد لحظات. / Claude temporarily unavailable."
+                    ) from None
             message = {
                 400: "طلب Claude غير صالح. راجع إعدادات النموذج.",
                 401: "تعذّر التحقق من مفتاح Claude.",
@@ -2407,6 +2578,7 @@ body.has-bottom-nav #status:not(:empty){bottom:calc(74px + env(safe-area-inset-b
   #chatFab span{display:none}
 }
 @media (max-width:680px){.algo-safety-cols,.algo-row-2,.algo-row-3,.algo-decision{grid-template-columns:1fr}.algo-safety ul{columns:1}}
+button,a,select,input,summary{touch-action:manipulation}
 </style></head>
 <body>
 <header><div class="brand" id="brandHome" role="button" tabindex="0" title="Home"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
@@ -2427,6 +2599,15 @@ body.has-bottom-nav #status:not(:empty){bottom:calc(74px + env(safe-area-inset-b
 <button id="register" type="button" class="hidden" data-ar="إنشاء حساب مجاني" data-en="Create free account">إنشاء حساب مجاني</button>
 <p id="registrationNote" class="small"></p>
 </form>
+<details style="margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg)">
+<summary style="cursor:pointer;font-size:13px;font-weight:600" data-ar="لديك رمز استعادة كلمة المرور؟" data-en="Have a password reset code?">لديك رمز استعادة كلمة المرور؟</summary>
+<form id="pwResetForm" class="stack" style="margin-top:10px">
+<div class="field"><label for="resetEmail" data-ar="البريد الإلكتروني" data-en="Email"></label><input id="resetEmail" type="email" dir="ltr" required placeholder="doctor@example.com"></div>
+<div class="field"><label for="resetToken" data-ar="رمز الاستعادة من المشرف" data-en="Admin Reset Code"></label><input id="resetToken" type="text" dir="ltr" required minlength="16" maxlength="200"></div>
+<div class="field"><label for="resetNewPass" data-ar="كلمة المرور الجديدة (10+ أحرف)" data-en="New Password (10+ chars)"></label><input id="resetNewPass" type="password" minlength="10" maxlength="128" required></div>
+<button type="submit" class="secondary" data-ar="تحديث كلمة المرور" data-en="Update Password">تحديث كلمة المرور</button>
+</form>
+</details>
 <div class="plan-grid">
 <div class="plan-card">
 <strong data-ar="الباقة المجانية (محدودة)" data-en="Free Plan (Limited)">الباقة المجانية (محدودة)</strong>
@@ -2965,8 +3146,16 @@ body.has-bottom-nav #status:not(:empty){bottom:calc(74px + env(safe-area-inset-b
     const data = await response.json();
     csrf = data.token;
   }
-  async function api(url, method = "GET", data, retry = true) {
+  async function api(url, method = "GET", data, retry = true, reqId = null) {
     const headers = { "X-CSRFToken": csrf };
+    if (method && method.toUpperCase() !== "GET") {
+      if (!reqId) {
+        reqId = (typeof crypto !== "undefined" && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : ("req-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10));
+      }
+      headers["X-Request-Id"] = reqId;
+    }
     let body = data;
     if (data && !(data instanceof FormData)) {
       headers["Content-Type"] = "application/json";
@@ -2994,7 +3183,7 @@ body.has-bottom-nav #status:not(:empty){bottom:calc(74px + env(safe-area-inset-b
         .includes("csrf")
     ) {
       await getCsrf();
-      return api(url, method, data, false);
+      return api(url, method, data, false, reqId);
     }
     if (!response.ok) throw Error(payload.error || "HTTP " + response.status);
     return payload;
@@ -3577,6 +3766,13 @@ body.has-bottom-nav #status:not(:empty){bottom:calc(74px + env(safe-area-inset-b
       planBadge.className = "badge " + (activePro ? "badge-pro" : "badge-free");
       planBadge.textContent = u.admin ? tr("مشرف", "Admin") : activePro ? tr("Pro مفعّل", "Pro Active") : tr("مجاني (Free)", "Free");
       info.append(emailEl, planBadge);
+      if (u.disabled) {
+        const disBadge = document.createElement("span");
+        disBadge.className = "badge";
+        disBadge.style.cssText = "background:#fdecec;color:#9b1c1c;margin-inline-start:6px";
+        disBadge.textContent = tr("معطّل", "Disabled");
+        info.append(disBadge);
+      }
       const controls = document.createElement("div");
       controls.className = "doc-actions";
       const sel = document.createElement("select");
@@ -3604,9 +3800,48 @@ body.has-bottom-nav #status:not(:empty){bottom:calc(74px + env(safe-area-inset-b
         });
         controls.append(proBtn);
       }
+      if (meUser && u.id !== meUser.id) {
+        const disBtn = document.createElement("button");
+        disBtn.type = "button";
+        disBtn.className = "secondary";
+        disBtn.textContent = u.disabled ? tr("إعادة تفعيل", "Enable") : tr("تعطيل", "Disable");
+        disBtn.onclick = run(async () => {
+          await api("/api/admin/users/" + u.id, "PATCH", { disabled: !u.disabled });
+          $("status").textContent = !u.disabled
+            ? tr("تم تعطيل الحساب وإلغاء جميع جلساته: ", "Account disabled & sessions revoked: ") + u.email
+            : tr("تمت إعادة تفعيل الحساب: ", "Account re-enabled: ") + u.email;
+          await loadUsers();
+        });
+        controls.append(disBtn);
+      }
+      const rstBtn = document.createElement("button");
+      rstBtn.type = "button";
+      rstBtn.className = "secondary";
+      rstBtn.textContent = tr("رمز استعادة", "Reset Code");
+      rstBtn.onclick = run(async () => {
+        const res = await api("/api/admin/users/" + u.id + "/reset-token", "POST", {});
+        const msg = tr(
+          `رمز استعادة كلمة المرور (صالح 60 دقيقة لمرة واحدة) للحساب ${u.email}:\n${res.reset_token}`,
+          `One-time password reset code (valid 60 min) for ${u.email}:\n${res.reset_token}`
+        );
+        window.prompt(msg, res.reset_token);
+        $("status").textContent = tr("تم إنشاء رمز استعادة كلمة المرور لمرة واحدة.", "One-time reset code issued.");
+      });
+      controls.append(rstBtn);
       row.append(info, controls);
       box.append(row);
     }
+  }
+  if ($("pwResetForm")) {
+    $("pwResetForm").onsubmit = run(async () => {
+      const res = await api("/api/auth/reset-password", "POST", {
+        email: ($("resetEmail")?.value || "").trim(),
+        token: ($("resetToken")?.value || "").trim(),
+        new_password: $("resetNewPass")?.value || "",
+      });
+      $("pwResetForm").reset();
+      $("status").textContent = res.message || tr("تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن.", "Password updated. You can sign in now.");
+    });
   }
   $("userSearch").oninput = renderUsersList;
   async function loadUsers() {
@@ -4916,6 +5151,10 @@ def authenticate():
         user_row = conn.execute("SELECT * FROM users WHERE email=%s", (email,)).fetchone()
         if not user_row or not check_password_hash(user_row["password"], password):
             return jsonify(error="Incorrect email or password / البريد أو كلمة المرور غير صحيحة"), 401
+        if user_row.get("disabled"):
+            return jsonify(
+                error="هذا الحساب معطّل حالياً. تواصل مع المشرف لإعادة تفعيله. / This account is currently disabled. Contact the administrator."
+            ), 403
         conn.execute("DELETE FROM auth_attempts WHERE bucket=%s", (bucket,))
 
     session.clear()
@@ -4929,6 +5168,84 @@ def authenticate():
 def logout():
     session.clear()
     return jsonify(ok=True)
+
+
+@app.post("/api/auth/reset-password")
+def reset_password_with_token():
+    """Complete a one-time admin-issued password reset and revoke all active sessions."""
+    data = get_json_object()
+    email = data.get("email")
+    token = data.get("token")
+    new_password = data.get("new_password")
+    if not isinstance(email, str) or not isinstance(token, str) or not isinstance(new_password, str):
+        return jsonify(error="أدخل البريد ورمز الاستعادة وكلمة المرور الجديدة / Enter email, reset token, and new password"), 400
+    email = email.strip().lower()
+    token = token.strip()
+    if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        return jsonify(error="Enter a valid email / أدخل بريداً إلكترونياً صحيحاً"), 400
+    if len(token) < 16 or len(token) > 200:
+        return jsonify(error="رمز الاستعادة غير صالح أو منتهي الصلاحية / Invalid or expired reset token"), 400
+    if not 10 <= len(new_password) <= 128:
+        return jsonify(error="Password must be 10–128 characters / كلمة المرور من 10 إلى 128 حرفاً"), 400
+
+    remote = request.remote_addr or "unknown"
+    bucket = hashlib.sha256(f"pwreset|{email}|{remote}".encode("utf-8")).hexdigest()
+    now = int(time.time())
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with db() as conn:
+        conn.execute("DELETE FROM auth_attempts WHERE until<=%s", (now,))
+        row = conn.execute("SELECT n,until FROM auth_attempts WHERE bucket=%s", (bucket,)).fetchone()
+        if row and row["n"] >= 8:
+            return jsonify(error="Too many attempts. Try again in 15 minutes / محاولات كثيرة. حاول بعد 15 دقيقة"), 429
+        conn.execute(
+            "INSERT INTO auth_attempts(bucket,n,until) VALUES(%s,1,%s) "
+            "ON CONFLICT(bucket) DO UPDATE SET n=auth_attempts.n+1, until=excluded.until",
+            (bucket, now + 900),
+        )
+        user_row = conn.execute("SELECT * FROM users WHERE email=%s", (email,)).fetchone()
+        if not user_row:
+            return jsonify(error="رمز الاستعادة غير صالح أو منتهي الصلاحية / Invalid or expired reset token"), 400
+        if user_row.get("disabled"):
+            return jsonify(
+                error="هذا الحساب معطّل حالياً. تواصل مع المشرف لإعادة تفعيله. / This account is currently disabled."
+            ), 403
+        consumed = conn.execute(
+            "UPDATE password_resets SET used_at=%s "
+            "WHERE token_hash=%s AND user_id=%s AND used_at=0 AND expires_at>%s RETURNING token_hash",
+            (now, token_hash, user_row["id"], now),
+        ).fetchone()
+        if not consumed:
+            return jsonify(error="رمز الاستعادة غير صالح أو منتهي الصلاحية / Invalid or expired reset token"), 400
+        conn.execute(
+            "UPDATE users SET password=%s, generation=generation+1 WHERE id=%s",
+            (generate_password_hash(new_password), user_row["id"]),
+        )
+        conn.execute("DELETE FROM auth_attempts WHERE bucket=%s", (bucket,))
+    session.clear()
+    return jsonify(ok=True, message="تم تحديث كلمة المرور وإلغاء الجلسات السابقة بنجاح. / Password updated and previous sessions revoked.")
+
+
+@app.post("/api/auth/change-password")
+@require_auth()
+def change_own_password(user_row):
+    """Change the signed-in user's password and revoke all other active device sessions."""
+    data = get_json_object()
+    current_password = data.get("current_password")
+    new_password = data.get("new_password")
+    if not isinstance(current_password, str) or not isinstance(new_password, str):
+        return jsonify(error="أدخل كلمة المرور الحالية والجديدة / Enter current and new password"), 400
+    if not 10 <= len(new_password) <= 128:
+        return jsonify(error="Password must be 10–128 characters / كلمة المرور من 10 إلى 128 حرفاً"), 400
+    if not check_password_hash(user_row["password"], current_password):
+        return jsonify(error="كلمة المرور الحالية غير صحيحة / Current password is incorrect"), 401
+    with db() as conn:
+        updated = conn.execute(
+            "UPDATE users SET password=%s, generation=generation+1 WHERE id=%s RETURNING generation",
+            (generate_password_hash(new_password), user_row["id"]),
+        ).fetchone()
+    if updated:
+        session["gen"] = updated["generation"]
+    return jsonify(ok=True, message="تم تغيير كلمة المرور وإلغاء الجلسات الأخرى. / Password changed and other sessions revoked.")
 
 
 @app.get("/api/me")
@@ -4946,6 +5263,7 @@ def me():
             "role": role,
             "admin": 1 if role == "admin" else 0,
             "paid": user_row["paid"],
+            "disabled": 1 if user_row.get("disabled") else 0,
             "plan": limits["plan"],
             "is_pro": limits["is_pro"],
             "limits": limits,
@@ -4959,7 +5277,7 @@ def me():
 def admin_list_users(user_row):
     with db() as conn:
         rows = conn.execute(
-            "SELECT id,email,COALESCE(role,'doctor') AS role,admin,paid FROM users ORDER BY id"
+            "SELECT id,email,COALESCE(role,'doctor') AS role,admin,paid,COALESCE(disabled,0) AS disabled FROM users ORDER BY id"
         ).fetchall()
     return jsonify(
         [
@@ -4969,6 +5287,7 @@ def admin_list_users(user_row):
                 "role": user_role(r),
                 "admin": 1 if is_admin(r) else 0,
                 "paid": r["paid"],
+                "disabled": 1 if r.get("disabled") else 0,
             }
             for r in rows
         ]
@@ -5001,7 +5320,7 @@ def admin_create_user(user_row):
             ).fetchone()
         except psycopg.errors.UniqueViolation:
             return jsonify(error="Email already exists / البريد مسجّل مسبقاً"), 409
-    return jsonify(ok=True, id=created["id"], email=email, role=role, admin=admin_flag, paid=paid), 201
+    return jsonify(ok=True, id=created["id"], email=email, role=role, admin=admin_flag, paid=paid, disabled=0), 201
 
 
 @app.patch("/api/admin/users/<int:target_id>")
@@ -5010,6 +5329,7 @@ def admin_update_user(user_row, target_id: int):
     data = get_json_object()
     role = data.get("role")
     paid = data.get("paid")
+    disabled_param = data.get("disabled")
     if role is not None:
         role = str(role).strip().lower()
         if role not in VALID_ROLES:
@@ -5020,18 +5340,120 @@ def admin_update_user(user_row, target_id: int):
             return jsonify(error="User not found / المستخدم غير موجود"), 404
         new_role = role if role is not None else user_role(target)
         new_admin = 1 if new_role == "admin" else 0
-        if is_admin(target) and not new_admin:
+        new_disabled = (1 if bool(disabled_param) else 0) if disabled_param is not None else (1 if target.get("disabled") else 0)
+
+        if (is_admin(target) and not new_admin) or (is_admin(target) and new_disabled):
             if target["id"] == user_row["id"]:
-                return jsonify(error="Cannot remove your own admin role / لا يمكنك إلغاء صلاحية المدير لنفسك"), 400
+                return jsonify(error="Cannot demote or disable your own admin account / لا يمكنك إلغاء صلاحية أو تعطيل حسابك كمدير"), 400
             admin_count = conn.execute("SELECT count(*) AS n FROM users WHERE admin=1 OR role='admin'").fetchone()["n"]
             if admin_count <= 1:
                 return jsonify(error="At least one administrator must remain / يجب الإبقاء على مدير واحد على الأقل"), 400
+        if new_disabled and target["id"] == user_row["id"]:
+            return jsonify(error="Cannot disable your own account / لا يمكنك تعطيل حسابك الشخصي"), 400
+
         new_paid = (1 if paid else 0) if paid is not None else target["paid"]
         conn.execute(
             "UPDATE users SET role=%s, admin=%s, paid=%s WHERE id=%s",
             (new_role, new_admin, new_paid, target_id),
         )
-    return jsonify(ok=True, id=target_id, email=target["email"], role=new_role, admin=new_admin, paid=new_paid)
+        if disabled_param is not None:
+            now = int(time.time())
+            if new_disabled:
+                conn.execute(
+                    "UPDATE users SET disabled=1, disabled_at=%s, generation=generation+1 WHERE id=%s",
+                    (now, target_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE users SET disabled=0, disabled_at=0 WHERE id=%s",
+                    (target_id,),
+                )
+    return jsonify(
+        ok=True,
+        id=target_id,
+        email=target["email"],
+        role=new_role,
+        admin=new_admin,
+        paid=new_paid,
+        disabled=new_disabled,
+    )
+
+
+@app.post("/api/admin/users/<int:target_id>/reset-token")
+@require_auth(admin=True)
+def admin_issue_password_reset(user_row, target_id: int):
+    """Issue a single-use 60-minute password reset code (stored only as SHA-256 hash)."""
+    now = int(time.time())
+    ttl_sec = 3600
+    raw_token = secrets.token_urlsafe(24)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    with db() as conn:
+        target = conn.execute("SELECT id,email FROM users WHERE id=%s", (target_id,)).fetchone()
+        if not target:
+            return jsonify(error="User not found / المستخدم غير موجود"), 404
+        conn.execute("DELETE FROM password_resets WHERE expires_at<=%s OR used_at>0", (now,))
+        conn.execute(
+            "INSERT INTO password_resets(token_hash,user_id,expires_at,used_at,created_by) VALUES(%s,%s,%s,0,%s)",
+            (token_hash, target_id, now + ttl_sec, user_row["id"]),
+        )
+    return jsonify(
+        ok=True,
+        user_id=target_id,
+        email=target["email"],
+        reset_token=raw_token,
+        expires_in_minutes=60,
+    )
+
+
+@app.post("/api/admin/users/<int:target_id>/revoke-sessions")
+@require_auth(admin=True)
+def admin_revoke_user_sessions(user_row, target_id: int):
+    """Immediately invalidate all active sessions for a user across all devices/workers."""
+    with db() as conn:
+        target = conn.execute("SELECT id,email FROM users WHERE id=%s", (target_id,)).fetchone()
+        if not target:
+            return jsonify(error="User not found / المستخدم غير موجود"), 404
+        conn.execute("UPDATE users SET generation=generation+1 WHERE id=%s", (target_id,))
+    return jsonify(ok=True, id=target_id, email=target["email"])
+
+
+@app.get("/api/admin/storage-stats")
+@require_auth(admin=True)
+def admin_storage_stats(user_row):
+    """Read-only PostgreSQL storage diagnostics for capacity planning (Phase 3/4)."""
+    with db() as conn:
+        books_stat = conn.execute(
+            "SELECT count(*) AS total_books, "
+            "COALESCE(SUM(octet_length(pdf)), 0) AS books_pdf_bytes, "
+            "COALESCE(SUM(CASE WHEN gcs_uri IS NOT NULL AND gcs_uri<>'' THEN 1 ELSE 0 END), 0) AS external_books "
+            "FROM books"
+        ).fetchone()
+        chunks_stat = conn.execute(
+            "SELECT count(*) AS total_chunks, "
+            "COALESCE(SUM(octet_length(body)), 0) AS chunks_body_bytes, "
+            "COALESCE(SUM(octet_length(vec)), 0) AS chunks_vec_bytes "
+            "FROM chunks"
+        ).fetchone()
+        scans_stat = conn.execute(
+            "SELECT count(*) AS total_scans, COALESCE(SUM(octet_length(img)), 0) AS scans_img_bytes FROM bank_scans"
+        ).fetchone()
+        dup_stat = conn.execute(
+            "SELECT count(*) AS duplicate_groups FROM (SELECT digest FROM books GROUP BY digest HAVING count(*) > 1) d"
+        ).fetchone()
+        db_size_row = conn.execute("SELECT pg_database_size(current_database()) AS db_bytes").fetchone()
+    return jsonify(
+        storage_backend=storage.status()["backend"],
+        db_bytes=int((db_size_row or {}).get("db_bytes") or 0),
+        total_books=int((books_stat or {}).get("total_books") or 0),
+        external_books=int((books_stat or {}).get("external_books") or 0),
+        books_pdf_bytes=int((books_stat or {}).get("books_pdf_bytes") or 0),
+        total_chunks=int((chunks_stat or {}).get("total_chunks") or 0),
+        chunks_body_bytes=int((chunks_stat or {}).get("chunks_body_bytes") or 0),
+        chunks_vec_bytes=int((chunks_stat or {}).get("chunks_vec_bytes") or 0),
+        total_scans=int((scans_stat or {}).get("total_scans") or 0),
+        scans_img_bytes=int((scans_stat or {}).get("scans_img_bytes") or 0),
+        duplicate_digest_groups=int((dup_stat or {}).get("duplicate_groups") or 0),
+    )
 
 
 @app.get("/api/books")
@@ -5136,13 +5558,17 @@ def upload_reference(user_row):
 
     tag = embedding_tag()
     packed = []
-    for start in range(0, len(processed.passages), 48):
-        batch = processed.passages[start : start + 48]
-        vectors = embed([body for _, _, body in batch])
-        packed.extend(
-            (page, section_label, body, zlib.compress(vector.tobytes(), 1))
-            for (page, section_label, body), vector in zip(batch, vectors)
-        )
+    if embedding_backend() == "local":
+        # Non-semantic FTS/BM25 mode does not query chunks.vec; avoid 4096-float32 bytea bloat.
+        packed = [(page, section_label, body, b"") for page, section_label, body in processed.passages]
+    else:
+        for start in range(0, len(processed.passages), 48):
+            batch = processed.passages[start : start + 48]
+            vectors = embed([body for _, _, body in batch])
+            packed.extend(
+                (page, section_label, body, zlib.compress(vector.tobytes(), 1))
+                for (page, section_label, body), vector in zip(batch, vectors)
+            )
 
     db_bytes, gcs_uri = storage.save_bytes(
         raw,
@@ -6482,10 +6908,26 @@ def favicon():
     return response
 
 
+_GZIP_MIMES = frozenset({
+    "text/html",
+    "text/css",
+    "text/javascript",
+    "application/javascript",
+    "application/json",
+    "image/svg+xml",
+})
+
+
 @app.after_request
 def security_headers(response):
-    if request.path != "/favicon.ico":
+    if request.path.startswith("/static/"):
+        if request.args.get("v"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "public, max-age=86400"
+    elif request.path != "/favicon.ico":
         response.headers["Cache-Control"] = "no-store"
+
     response.headers["X-Content-Type-Options"] = "nosniff"
     allow_hf = ALLOW_HF_IFRAME or os.getenv("ALLOW_HF_IFRAME") == "1" or bool(os.getenv("SPACE_ID", "").strip())
     if allow_hf:
@@ -6494,6 +6936,26 @@ def security_headers(response):
         response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "same-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=()"
+
+    # Compress HTML/JS/CSS/JSON payloads >= 1 KB when the client accepts gzip (huge speedup on mobile/3G).
+    accept_enc = request.headers.get("Accept-Encoding", "").lower()
+    if (
+        "gzip" in accept_enc
+        and 200 <= response.status_code < 300
+        and "Content-Encoding" not in response.headers
+        and (response.mimetype or "").lower() in _GZIP_MIMES
+    ):
+        if response.direct_passthrough and request.path.startswith("/static/"):
+            response.direct_passthrough = False
+        if not response.direct_passthrough:
+            raw = response.get_data()
+            if 1024 <= len(raw) <= 2 * 1024 * 1024:
+                gz = gzip.compress(raw, compresslevel=5)
+                if len(gz) < len(raw):
+                    response.set_data(gz)
+                    response.headers["Content-Encoding"] = "gzip"
+                    response.headers["Content-Length"] = str(len(gz))
+                    response.vary.add("Accept-Encoding")
     return response
 
 

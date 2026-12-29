@@ -1,13 +1,31 @@
-# MedReference AI — Test & Verification Results (Phase 2 — P0)
+# MedReference AI — Test & Verification Results (Phase 2 P0 + Phase 3 P1)
 
 **Date:** 2026-12-29  
-**Branch Tested:** `dev/phase2-p0-security-stability` @ `54620f0`  
-**Test Runner:** `PYTHONPATH=. /tmp/medref-venv/bin/pytest -v` (Python 3.12.16, pytest 9.2.0)  
+**Latest Branch Tested:** `dev/phase3-p1-performance-accounts` (branched from `003aa87`)  
+**Test Runner:** `PYTHONPATH=. /tmp/medref-venv/bin/pytest -q` (Python 3.12.16, pytest 9.2.0)  
 **Test Data Policy:** 100% synthetic test accounts, authorized sample texts, and zero patient-identifiable data (PHI).
 
 ---
 
-## 1. Executive Summary
+## 0. Phase 3 (P1) Results & Measured Before/After Benchmarks
+
+- **Full Pytest Suite:** **`54 / 54 PASSED`** (`51.26s`, 0 failures, 0 skips — all 48 P0/v1/integration tests + 6 new P1 tests).
+- **Syntax & Dependencies:** `py_compile` (6 modules), `node --check` (`static/v1_features.js` + inline `<script>`), `pip check` (0 conflicts).
+- **Multi-Worker Quota Test (Real PG 16):** 2 simultaneous OS worker processes with identical `X-Request-Id` → strictly 1 charged, 1 deduped, final `usage.n == 1`.
+- **Production Restore Guard Test:** `scripts/restore_supabase_db.sh` blocked simulated Supabase URI & matching `DATABASE_URL` with non-zero exit + `BLOCKED`.
+- **Account Lifecycle Test (Real PG 16):** Disable immediately revoked active sessions across 2 devices & blocked login (`403`); re-enable kept old sessions dead; one-time SHA-256 reset token worked once & revoked sessions; self password change revoked other devices; admin force-revoke worked immediately.
+
+| Benchmark Metric | Before P1 | After P1 | Improvement |
+| --- | --- | --- | --- |
+| PostgreSQL 16 (50 queries) | `968.1 ms` (`19.36 ms/q`, raw connect) | **`26.7 ms`** (`0.53 ms/q`, `psycopg_pool`) | **36.2x faster** |
+| Homepage `/` transfer size | `187,643 B` (~183 KB) | **`49,483 B`** (~48 KB gzip) | **-73.6%** |
+| `/static/v1_features.js?v=...` | `109,823 B` (~107 KB, `no-store`) | **`28,207 B`** (~27.5 KB gzip + `immutable` 1y cache) | **-74.3%** (0 B repeat) |
+| `chunks.vec` (100 chunks, local mode) | `16,199 B` | **`0 B`** | **-100.0%** (zero search loss) |
+| Compressible text blob (`45,049 B`) | `45,049 B` | **`801 B`** (`MREFZ1` lossless zlib) | **-98.2%** |
+
+---
+
+## 1. Phase 2 (P0) Executive Summary
 
 | Verification Suite | Result | Details |
 | --- | --- | --- |
