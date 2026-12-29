@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
@@ -95,6 +96,78 @@ def register_v1_features(
     available_providers_fn=None,
 ):
     bp = Blueprint("medref_v1", __name__)
+
+    # Thread-safe short-lived retry deduplication cache (prevents double-charging quota on retries)
+    _idem_lock = threading.Lock()
+    _idem_seen: dict[tuple[int, str, str], float] = {}
+    _IDEM_TTL_SEC = 180.0
+    _IDEM_MAX_ENTRIES = 4096
+
+    def _current_request_id() -> str:
+        raw_id = (request.headers.get("X-Request-Id") or "").strip()[:128]
+        return raw_id if raw_id and re.fullmatch(r"[A-Za-z0-9._:-]+", raw_id) else ""
+
+    def _consume_daily_quota(conn, user_row, endpoint_key: str) -> tuple[bool, str, int, bool, tuple | None]:
+        """Atomically reserve 1 daily quota unit before calling AI, with X-Request-Id retry protection.
+
+        Returns (allowed, day, quota_limit, charged, idem_key).
+        """
+        day = date.today().isoformat()
+        quota = plan_limits_fn(user_row)["daily_quota"]
+        req_id = _current_request_id()
+        idem_key = (int(user_row["id"]), endpoint_key, req_id) if req_id else None
+        now = time.monotonic()
+
+        if idem_key is not None:
+            with _idem_lock:
+                # Prune expired entries lazily
+                if len(_idem_seen) > _IDEM_MAX_ENTRIES:
+                    cutoff = now - _IDEM_TTL_SEC
+                    for k in [kk for kk, ts in _idem_seen.items() if ts < cutoff]:
+                        _idem_seen.pop(k, None)
+                seen_at = _idem_seen.get(idem_key)
+                if seen_at is not None and (now - seen_at) <= _IDEM_TTL_SEC:
+                    return True, day, quota, False, idem_key
+
+        row = conn.execute(
+            "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
+            "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
+            (user_row["id"], day, quota),
+        ).fetchone()
+        if not row:
+            return False, day, quota, False, idem_key
+
+        if idem_key is not None:
+            with _idem_lock:
+                _idem_seen[idem_key] = now
+        return True, day, quota, True, idem_key
+
+    def _refund_daily_quota(user_row, day: str, charged: bool, idem_key: tuple | None) -> None:
+        """Refund reserved quota when an upstream AI call fails (never penalize users for provider errors)."""
+        if idem_key is not None:
+            with _idem_lock:
+                _idem_seen.pop(idem_key, None)
+        if not charged:
+            return
+        try:
+            with db_fn() as conn:
+                conn.execute(
+                    "UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
+                    (user_row["id"], day),
+                )
+        except Exception:
+            pass
+
+    def _quota_429(quota: int):
+        return (
+            jsonify(
+                error=(
+                    f"تم الوصول إلى الحد اليومي ({quota} طلبات). يُعاد تعيين الحصة يومياً عند منتصف الليل UTC. / "
+                    f"Daily limit reached ({quota} requests). Quota resets daily at 00:00 UTC."
+                )
+            ),
+            429,
+        )
 
     # ------------------------------------------------------------------
     # 1. One-Click Clinical Case -> Morning Meeting PowerPoint (.pptx)
@@ -173,15 +246,6 @@ def register_v1_features(
                     return jsonify(error="أحد المراجع غير موجود أو غير متاح لك / Reference not found"), 404
                 target_books.append(found)
 
-            day = date.today().isoformat()
-            quota = plan_limits_fn(user_row)["daily_quota"]
-            if not conn.execute(
-                "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
-                "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
-                (user_row["id"], day, quota),
-            ).fetchone():
-                return jsonify(error="تم الوصول إلى الحد اليومي / Daily limit reached"), 429
-
             per_book_hits: list[dict] = []
             all_hits: list[dict] = []
             for bk in target_books:
@@ -189,21 +253,25 @@ def register_v1_features(
                 per_book_hits.append({"book": bk["title"], "hits": sub})
                 all_hits.extend(sub)
 
-        if not all_hits:
-            return jsonify(
-                mode="compare",
-                topic=topic,
-                lang=lang,
-                references=[b["title"] for b in target_books],
-                summary=(
-                    "لم يتم العثور على مقاطع مطابقة لهذا الموضوع في المراجع المحددة."
-                    if ar
-                    else "No matching passages were found for this topic in the selected references."
-                ),
-                agreements=[],
-                differences=[],
-                sources=[],
-            )
+            if not all_hits:
+                return jsonify(
+                    mode="compare",
+                    topic=topic,
+                    lang=lang,
+                    references=[b["title"] for b in target_books],
+                    summary=(
+                        "لم يتم العثور على مقاطع مطابقة لهذا الموضوع في المراجع المحددة."
+                        if ar
+                        else "No matching passages were found for this topic in the selected references."
+                    ),
+                    agreements=[],
+                    differences=[],
+                    sources=[],
+                )
+
+            ok_quota, day, quota, charged, idem_key = _consume_daily_quota(conn, user_row, "compare-references")
+            if not ok_quota:
+                return _quota_429(quota)
 
         passages = [
             {
@@ -236,12 +304,16 @@ Return ONLY valid JSON:
 }}
 Every quote MUST be copied verbatim (6-350 chars) from its cited passage id."""
 
-        raw = generate_fn(
-            prompt,
-            json.dumps({"topic": topic, "references": [b["title"] for b in target_books], "passages": passages}, ensure_ascii=False),
-            board=True,
-            task="compare",
-        )
+        try:
+            raw = generate_fn(
+                prompt,
+                json.dumps({"topic": topic, "references": [b["title"] for b in target_books], "passages": passages}, ensure_ascii=False),
+                board=True,
+                task="compare",
+            )
+        except AIServiceError:
+            _refund_daily_quota(user_row, day, charged, idem_key)
+            raise
         parsed = _extract_json_obj(raw)
         sources_out: list[dict] = []
 
@@ -350,22 +422,17 @@ Every quote MUST be copied verbatim (6-350 chars) from its cited passage id."""
                     return jsonify(error="المرجع غير موجود / Reference not found"), 404
                 target_books.append(bk)
 
-            day = date.today().isoformat()
-            quota = plan_limits_fn(user_row)["daily_quota"]
-            if not conn.execute(
-                "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
-                "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
-                (user_row["id"], day, quota),
-            ).fetchone():
-                return jsonify(error="تم الوصول إلى الحد اليومي / Daily limit reached"), 429
-
             hits = []
             for bk in target_books:
                 hits.extend(retrieve_fn(conn, bk, topic, "summary", board=False, bounds=None, allow_short_fallback=True)[:10])
             hits = hits[:20]
 
-        if not hits:
-            return jsonify(mcqs=[], topic=topic, warning="لم يُعثر على مقاطع مطابقة في المراجع المختارة / No matching passages found.")
+            if not hits:
+                return jsonify(mcqs=[], topic=topic, warning="لم يُعثر على مقاطع مطابقة في المراجع المختارة / No matching passages found.")
+
+            ok_quota, day, quota, charged, idem_key = _consume_daily_quota(conn, user_row, "mcq-generate")
+            if not ok_quota:
+                return _quota_429(quota)
 
         passages = [
             {
@@ -392,12 +459,16 @@ Return ONLY valid JSON:
     }}
   ]
 }}"""
-        raw = generate_fn(
-            prompt,
-            json.dumps({"topic": topic, "count": count, "passages": passages}, ensure_ascii=False),
-            board=True,
-            task="mcq",
-        )
+        try:
+            raw = generate_fn(
+                prompt,
+                json.dumps({"topic": topic, "count": count, "passages": passages}, ensure_ascii=False),
+                board=True,
+                task="mcq",
+            )
+        except AIServiceError:
+            _refund_daily_quota(user_row, day, charged, idem_key)
+            raise
         parsed = _extract_json_obj(raw)
         mcqs = []
         for item in (parsed.get("mcqs") or [])[:count]:
@@ -531,6 +602,9 @@ Return ONLY valid JSON:
         if not book_ids:
             return jsonify(error="اختر مرجعاً واحداً على الأقل لبناء الحالة منه / Select at least one reference"), 400
 
+        if action == "reply" and not candidate_reply:
+            return jsonify(error="اكتب إجابتك للممتحِن أولاً / Enter your response first"), 400
+
         with db_fn() as conn:
             target_books = []
             for bid in dict.fromkeys(book_ids):
@@ -538,6 +612,11 @@ Return ONLY valid JSON:
                 if not bk:
                     return jsonify(error="المرجع غير موجود / Reference not found"), 404
                 target_books.append(bk)
+
+            ok_quota, day, quota, charged, idem_key = _consume_daily_quota(conn, user_row, f"osce-{action}")
+            if not ok_quota:
+                return _quota_429(quota)
+
             hits = []
             for bk in target_books:
                 hits.extend(retrieve_fn(conn, bk, topic, "summary", board=False, bounds=None, allow_short_fallback=True)[:8])
@@ -549,8 +628,9 @@ Return ONLY valid JSON:
         ]
         language = "Arabic (keeping standard English medical terms)" if ar else "English"
 
-        if action == "start":
-            prompt = f"""You are a senior Internal Medicine Board Oral/OSCE Examiner conducting a structured station in {language}.
+        try:
+            if action == "start":
+                prompt = f"""You are a senior Internal Medicine Board Oral/OSCE Examiner conducting a structured station in {language}.
 Ground the clinical case strictly in the supplied reference passages (do not invent unsupported facts).
 Return ONLY valid JSON:
 {{
@@ -558,32 +638,30 @@ Return ONLY valid JSON:
   "vignette": "Opening patient presentation (age/sex/chief complaint + initial vitals) for the examinee",
   "examiner_prompt": "Step 1 examiner question (Focused History & Red Flags to ask)"
 }}"""
-            raw = generate_fn(
-                prompt,
-                json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False),
-                board=True,
-                task="osce",
-            )
-            out = _extract_json_obj(raw)
-            return jsonify(
-                step=1,
-                case_title=str(out.get("case_title") or topic),
-                vignette=str(out.get("vignette") or ""),
-                examiner_prompt=str(out.get("examiner_prompt") or ""),
-                references=[b["title"] for b in target_books],
-            )
+                raw = generate_fn(
+                    prompt,
+                    json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False),
+                    board=True,
+                    task="osce",
+                )
+                out = _extract_json_obj(raw)
+                return jsonify(
+                    step=1,
+                    case_title=str(out.get("case_title") or topic),
+                    vignette=str(out.get("vignette") or ""),
+                    examiner_prompt=str(out.get("examiner_prompt") or ""),
+                    references=[b["title"] for b in target_books],
+                )
 
-        if action == "reply":
-            if not candidate_reply:
-                return jsonify(error="اكتب إجابتك للممتحِن أولاً / Enter your response first"), 400
-            stage_names = {
-                1: "Focused History & Red Flags",
-                2: "Targeted Physical Exam & Investigations",
-                3: "Diagnosis & Interpretation",
-                4: "Definitive Management & Escalation",
-            }
-            next_stage = stage_names.get(step + 1, "Final Grading")
-            prompt = f"""You are a senior Internal Medicine Board Oral/OSCE Examiner evaluating a candidate's response in {language}.
+            if action == "reply":
+                stage_names = {
+                    1: "Focused History & Red Flags",
+                    2: "Targeted Physical Exam & Investigations",
+                    3: "Diagnosis & Interpretation",
+                    4: "Definitive Management & Escalation",
+                }
+                next_stage = stage_names.get(step + 1, "Final Grading")
+                prompt = f"""You are a senior Internal Medicine Board Oral/OSCE Examiner evaluating a candidate's response in {language}.
 Ground all medical expectations in the supplied passages.
 Return ONLY valid JSON:
 {{
@@ -594,28 +672,28 @@ Return ONLY valid JSON:
   "next_prompt": "Next examiner question focusing on: {next_stage} (empty if step >= 4)",
   "ready_to_finish": {str(step >= 4).lower()}
 }}"""
-            raw = generate_fn(
-                prompt,
-                json.dumps(
-                    {"topic": topic, "step": step, "history": history[-8:], "candidate_reply": candidate_reply, "passages": passages},
-                    ensure_ascii=False,
-                ),
-                board=True,
-                task="osce",
-            )
-            out = _extract_json_obj(raw)
-            return jsonify(
-                step=step + 1,
-                feedback=str(out.get("feedback") or ""),
-                step_score=int(out.get("step_score") or 0),
-                step_max=int(out.get("step_max") or 10),
-                new_clinical_data=str(out.get("new_clinical_data") or ""),
-                next_prompt=str(out.get("next_prompt") or ""),
-                ready_to_finish=bool(out.get("ready_to_finish") or step >= 4),
-            )
+                raw = generate_fn(
+                    prompt,
+                    json.dumps(
+                        {"topic": topic, "step": step, "history": history[-8:], "candidate_reply": candidate_reply, "passages": passages},
+                        ensure_ascii=False,
+                    ),
+                    board=True,
+                    task="osce",
+                )
+                out = _extract_json_obj(raw)
+                return jsonify(
+                    step=step + 1,
+                    feedback=str(out.get("feedback") or ""),
+                    step_score=int(out.get("step_score") or 0),
+                    step_max=int(out.get("step_max") or 10),
+                    new_clinical_data=str(out.get("new_clinical_data") or ""),
+                    next_prompt=str(out.get("next_prompt") or ""),
+                    ready_to_finish=bool(out.get("ready_to_finish") or step >= 4),
+                )
 
-        # action == "finish"
-        prompt = f"""You are a senior Internal Medicine Board Oral/OSCE Examiner issuing the final graded checklist in {language}.
+            # action == "finish"
+            prompt = f"""You are a senior Internal Medicine Board Oral/OSCE Examiner issuing the final graded checklist in {language}.
 Evaluate the candidate's full transcript strictly against the supplied reference passages.
 Return ONLY valid JSON:
 {{
@@ -625,22 +703,25 @@ Return ONLY valid JSON:
   "missed_items": ["High-yield items the candidate missed according to the reference"],
   "key_pearls": ["3-5 high-yield Board pearls from the reference for this case"]
 }}"""
-        raw = generate_fn(
-            prompt,
-            json.dumps({"topic": topic, "transcript": history[-16:], "passages": passages}, ensure_ascii=False),
-            board=True,
-            task="osce",
-        )
-        out = _extract_json_obj(raw)
-        return jsonify(
-            finished=True,
-            score_percent=max(0, min(100, int(out.get("score_percent") or 0))),
-            grade=str(out.get("grade") or ""),
-            passed_items=[str(x) for x in (out.get("passed_items") or [])[:12]],
-            missed_items=[str(x) for x in (out.get("missed_items") or [])[:12]],
-            key_pearls=[str(x) for x in (out.get("key_pearls") or [])[:8]],
-            references=[b["title"] for b in target_books],
-        )
+            raw = generate_fn(
+                prompt,
+                json.dumps({"topic": topic, "transcript": history[-16:], "passages": passages}, ensure_ascii=False),
+                board=True,
+                task="osce",
+            )
+            out = _extract_json_obj(raw)
+            return jsonify(
+                finished=True,
+                score_percent=max(0, min(100, int(out.get("score_percent") or 0))),
+                grade=str(out.get("grade") or ""),
+                passed_items=[str(x) for x in (out.get("passed_items") or [])[:12]],
+                missed_items=[str(x) for x in (out.get("missed_items") or [])[:12]],
+                key_pearls=[str(x) for x in (out.get("key_pearls") or [])[:8]],
+                references=[b["title"] for b in target_books],
+            )
+        except AIServiceError:
+            _refund_daily_quota(user_row, day, charged, idem_key)
+            raise
 
     # ------------------------------------------------------------------
     # 6. Redesigned 3-Tab Exams (Arab Board / Yemeni Board / Banks)
@@ -1166,38 +1247,33 @@ Return ONLY valid JSON:
                     return jsonify(error="أحد المراجع غير موجود أو غير متاح لك / Reference not found"), 404
                 target_books.append(bk)
 
-            day = date.today().isoformat()
-            quota = plan_limits_fn(user_row)["daily_quota"]
-            if not conn.execute(
-                "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
-                "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
-                (user_row["id"], day, quota),
-            ).fetchone():
-                return jsonify(error="تم الوصول إلى الحد اليومي / Daily limit reached"), 429
-
             hits = []
             for bk in target_books:
                 hits.extend(retrieve_fn(conn, bk, topic, "summary", board=True, bounds=None, allow_short_fallback=True)[:12])
             hits = hits[:28]
 
-        if not hits:
-            return jsonify(
-                mode="consensus_summary",
-                topic=topic,
-                lang=lang,
-                direction="ltr",
-                consensus_mode="none",
-                agents_used=[],
-                title=topic,
-                subtitle="",
-                executive_summary="No matching passages were found for this topic in the selected references.",
-                sections=[],
-                consensus_points=[],
-                second_opinion_notes=[],
-                references_used=[b["title"] for b in target_books],
-                sources=[],
-                grounded=False,
-            )
+            if not hits:
+                return jsonify(
+                    mode="consensus_summary",
+                    topic=topic,
+                    lang=lang,
+                    direction="ltr",
+                    consensus_mode="none",
+                    agents_used=[],
+                    title=topic,
+                    subtitle="",
+                    executive_summary="No matching passages were found for this topic in the selected references.",
+                    sections=[],
+                    consensus_points=[],
+                    second_opinion_notes=[],
+                    references_used=[b["title"] for b in target_books],
+                    sources=[],
+                    grounded=False,
+                )
+
+            ok_quota, day, quota, charged, idem_key = _consume_daily_quota(conn, user_row, "consensus-summary")
+            if not ok_quota:
+                return _quota_429(quota)
 
         passages = [
             {
@@ -1255,48 +1331,52 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
         consensus_mode = "multi_specialist"
         agents_used: list[str] = []
 
-        if len(chosen_ids) >= 2 and callable(call_provider_fn):
-            consensus_mode = "multi_provider"
-            opinion_prompt = (
-                f"You are an independent Board-certified Internal Medicine consultant reviewing the supplied passages on '{topic}'. "
-                "Extract key mechanisms, diagnostic thresholds, management steps, contraindications, and clinical pitfalls in valid JSON: "
-                '{"key_findings": ["..."], "management_priorities": ["..."], "pitfalls_and_caveats": ["..."]}. '
-                "Use ONLY the supplied passages."
-            )
-            payload_json = json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False)
-            for pid in chosen_ids[:3]:
-                try:
-                    raw_op = call_provider_fn(pid, opinion_prompt, payload_json, board=False)
-                    parsed_op = _extract_json_obj(raw_op)
-                    if parsed_op:
-                        agent_opinions.append({"agent": configured_map[pid], "opinion": parsed_op})
-                        agents_used.append(configured_map[pid])
-                except AIServiceError:
-                    continue
+        try:
+            if len(chosen_ids) >= 2 and callable(call_provider_fn):
+                consensus_mode = "multi_provider"
+                opinion_prompt = (
+                    f"You are an independent Board-certified Internal Medicine consultant reviewing the supplied passages on '{topic}'. "
+                    "Extract key mechanisms, diagnostic thresholds, management steps, contraindications, and clinical pitfalls in valid JSON: "
+                    '{"key_findings": ["..."], "management_priorities": ["..."], "pitfalls_and_caveats": ["..."]}. '
+                    "Use ONLY the supplied passages."
+                )
+                payload_json = json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False)
+                for pid in chosen_ids[:3]:
+                    try:
+                        raw_op = call_provider_fn(pid, opinion_prompt, payload_json, board=False)
+                        parsed_op = _extract_json_obj(raw_op)
+                        if parsed_op:
+                            agent_opinions.append({"agent": configured_map[pid], "opinion": parsed_op})
+                            agents_used.append(configured_map[pid])
+                    except AIServiceError:
+                        continue
 
-        if len(agent_opinions) >= 2:
-            synth_payload = json.dumps(
-                {"topic": topic, "independent_agent_opinions": agent_opinions, "passages": passages},
-                ensure_ascii=False,
-            )
-            raw_final = generate_fn(
-                schema_prompt + "\nSynthesize the independent_agent_opinions into one unified, deep consensus summary, explicitly highlighting agreed points in consensus_points and nuances/caveats in second_opinion_notes.",
-                synth_payload,
-                board=True,
-            )
-        else:
-            consensus_mode = "multi_specialist"
-            agents_used = [
-                "Internal Medicine Attending",
-                "Clinical Pharmacologist",
-                "Board Examiner (Second Opinion)",
-            ]
-            synth_payload = json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False)
-            raw_final = generate_fn(
-                schema_prompt + "\nApply a 3-specialist Second-Opinion Consensus review (Internal Medicine Attending + Clinical Pharmacologist + Board Examiner) to verify accuracy, dosing safety, and exam distinctions.",
-                synth_payload,
-                board=True,
-            )
+            if len(agent_opinions) >= 2:
+                synth_payload = json.dumps(
+                    {"topic": topic, "independent_agent_opinions": agent_opinions, "passages": passages},
+                    ensure_ascii=False,
+                )
+                raw_final = generate_fn(
+                    schema_prompt + "\nSynthesize the independent_agent_opinions into one unified, deep consensus summary, explicitly highlighting agreed points in consensus_points and nuances/caveats in second_opinion_notes.",
+                    synth_payload,
+                    board=True,
+                )
+            else:
+                consensus_mode = "multi_specialist"
+                agents_used = [
+                    "Internal Medicine Attending",
+                    "Clinical Pharmacologist",
+                    "Board Examiner (Second Opinion)",
+                ]
+                synth_payload = json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False)
+                raw_final = generate_fn(
+                    schema_prompt + "\nApply a 3-specialist Second-Opinion Consensus review (Internal Medicine Attending + Clinical Pharmacologist + Board Examiner) to verify accuracy, dosing safety, and exam distinctions.",
+                    synth_payload,
+                    board=True,
+                )
+        except AIServiceError:
+            _refund_daily_quota(user_row, day, charged, idem_key)
+            raise
 
         parsed = _extract_json_obj(raw_final)
         sources_out: list[dict] = []
@@ -1515,23 +1595,18 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
             else:
                 return jsonify(error="اختر مرجعاً واحداً على الأقل / Select at least one reference"), 400
 
-            day = date.today().isoformat()
-            quota = plan_limits_fn(user_row)["daily_quota"]
-            if not conn.execute(
-                "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
-                "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
-                (user_row["id"], day, quota),
-            ).fetchone():
-                return jsonify(error="تم الوصول إلى الحد اليومي / Daily limit reached"), 429
-
             hits = []
             per_book = max(3, min(10, 24 // max(1, len(target_books))))
             for bk in target_books[:30]:
                 hits.extend(retrieve_fn(conn, bk, topic, "summary", board=True, bounds=None, allow_short_fallback=True)[:per_book])
             hits = hits[:24]
 
-        if not hits:
-            return jsonify(error="لم يُعثر على مقاطع مطابقة لهذا الموضوع في المرجع المحدد / No matching passages found"), 404
+            if not hits:
+                return jsonify(error="لم يُعثر على مقاطع مطابقة لهذا الموضوع في المرجع المحدد / No matching passages found"), 404
+
+            ok_quota, day, quota, charged, idem_key = _consume_daily_quota(conn, user_row, "summary-poster")
+            if not ok_quota:
+                return _quota_429(quota)
 
         passages = [
             {"id": i + 1, "reference": h["title"], "section": h.get("section_label") or f"Page {h['page']}", "text": h["body"]}
@@ -1599,14 +1674,19 @@ Return ONLY valid JSON matching this exact flowchart schema:
 }}
 Provide 3 to 5 branches (set is_warning=true if a branch is an absolute contraindication)."""
 
-        raw = generate_fn(
-            prompt,
-            json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False),
-            board=True,
-            task="poster",
-        )
+        try:
+            raw = generate_fn(
+                prompt,
+                json.dumps({"topic": topic, "passages": passages}, ensure_ascii=False),
+                board=True,
+                task="poster",
+            )
+        except AIServiceError:
+            _refund_daily_quota(user_row, day, charged, idem_key)
+            raise
         poster = _extract_json_obj(raw)
         if not poster.get("branches"):
+            _refund_daily_quota(user_row, day, charged, idem_key)
             return jsonify(error="تعذّر بناء الخوارزمية من المقاطع المسترجعة. حاول توضيح الموضوع. / Could not build algorithm poster."), 422
 
         poster["lang"] = lang

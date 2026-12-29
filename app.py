@@ -11,7 +11,7 @@ import json
 import os
 import re
 import secrets
-
+import threading
 import time
 from datetime import date, timedelta
 from contextlib import contextmanager
@@ -611,6 +611,65 @@ def plan_limits(user_row) -> dict:
         "banks_enabled": pro,
         "multi_library_search": pro,
     }
+
+
+_QUOTA_IDEM_LOCK = threading.Lock()
+_QUOTA_IDEM_SEEN: dict[tuple[int, str, str], float] = {}
+_QUOTA_IDEM_TTL_SEC = 180.0
+_QUOTA_IDEM_MAX_ENTRIES = 4096
+
+
+def _extract_request_id() -> str:
+    raw_id = (request.headers.get("X-Request-Id") or "").strip()[:128]
+    return raw_id if raw_id and re.fullmatch(r"[A-Za-z0-9._:-]+", raw_id) else ""
+
+
+def reserve_daily_quota(conn, user_row, endpoint_key: str, quota: int) -> tuple[bool, str, bool, tuple | None]:
+    """Atomically reserve 1 daily quota unit with X-Request-Id retry deduplication.
+
+    Returns (allowed, day, charged, idem_key).
+    """
+    day = date.today().isoformat()
+    req_id = _extract_request_id()
+    idem_key = (int(user_row["id"]), endpoint_key, req_id) if req_id else None
+    now = time.monotonic()
+
+    if idem_key is not None:
+        with _QUOTA_IDEM_LOCK:
+            if len(_QUOTA_IDEM_SEEN) > _QUOTA_IDEM_MAX_ENTRIES:
+                cutoff = now - _QUOTA_IDEM_TTL_SEC
+                for k in [kk for kk, ts in _QUOTA_IDEM_SEEN.items() if ts < cutoff]:
+                    _QUOTA_IDEM_SEEN.pop(k, None)
+            seen_at = _QUOTA_IDEM_SEEN.get(idem_key)
+            if seen_at is not None and (now - seen_at) <= _QUOTA_IDEM_TTL_SEC:
+                return True, day, False, idem_key
+
+    row = conn.execute(
+        "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
+        "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
+        (user_row["id"], day, quota),
+    ).fetchone()
+    if not row:
+        return False, day, False, idem_key
+
+    if idem_key is not None:
+        with _QUOTA_IDEM_LOCK:
+            _QUOTA_IDEM_SEEN[idem_key] = now
+    return True, day, True, idem_key
+
+
+def refund_daily_quota(user_row, day: str, charged: bool, idem_key: tuple | None) -> None:
+    """Refund a reserved quota unit on AI service failure and clear retry key."""
+    if idem_key is not None:
+        with _QUOTA_IDEM_LOCK:
+            _QUOTA_IDEM_SEEN.pop(idem_key, None)
+    if not charged:
+        return
+    with db() as conn:
+        conn.execute(
+            "UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
+            (user_row["id"], day),
+        )
 
 
 def can_manage_book(user_row, book_row) -> bool:
@@ -5302,13 +5361,9 @@ def ask_reference(user_row):
                 title=book["title"],
             )
 
-        day = date.today().isoformat()
         quota = limits["daily_quota"]
-        if not conn.execute(
-            "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
-            "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
-            (user_row["id"], day, quota),
-        ).fetchone():
+        ok_quota, day, charged, idem_key = reserve_daily_quota(conn, user_row, "ask", quota)
+        if not ok_quota:
             return jsonify(
                 error=f"تم الوصول إلى الحد اليومي ({quota} طلبات). اطلب من المشرف تفعيل باقة Pro لرفع الحد إلى 200 طلب يومياً / Daily limit reached ({quota}). Contact admin for Pro.",
                 pro_required=not user_is_pro,
@@ -5326,9 +5381,7 @@ def ask_reference(user_row):
         )
     except AIServiceError:
         # Reverse only this application's reservation, even if the day changed.
-        with db() as conn:
-            conn.execute("UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
-                         (user_row["id"], day))
+        refund_daily_quota(user_row, day, charged, idem_key)
         raise
 
 
@@ -5993,14 +6046,10 @@ def clinical_case_report(user_row):
             }
         )
 
-    day = date.today().isoformat()
     quota = limits["daily_quota"]
     with db() as conn:
-        if not conn.execute(
-            "INSERT INTO usage(owner_id,day,n) VALUES(%s,%s,1) "
-            "ON CONFLICT(owner_id,day) DO UPDATE SET n=usage.n+1 WHERE usage.n<%s RETURNING n",
-            (user_row["id"], day, quota),
-        ).fetchone():
+        ok_quota, day, charged, idem_key = reserve_daily_quota(conn, user_row, "clinical-case", quota)
+        if not ok_quota:
             return jsonify(
                 error=f"تم الوصول إلى الحد اليومي ({quota} طلبات) / Daily limit reached ({quota})."
             ), 429
@@ -6031,11 +6080,7 @@ def clinical_case_report(user_row):
         if not isinstance(parsed, dict):
             raise AIServiceError("Invalid clinical report structure.")
     except AIServiceError:
-        with db() as conn:
-            conn.execute(
-                "UPDATE usage SET n=GREATEST(n-1,0) WHERE owner_id=%s AND day=%s",
-                (user_row["id"], day),
-            )
+        refund_daily_quota(user_row, day, charged, idem_key)
         raise
 
     raw_abnormal = parsed.get("abnormal_table") if isinstance(parsed.get("abnormal_table"), list) else []
