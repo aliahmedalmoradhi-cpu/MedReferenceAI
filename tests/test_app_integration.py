@@ -1003,7 +1003,9 @@ def test_home_page_renders_with_upgrade_elements(env):
     assert 'id="adminUsersBox"' not in refs_section
     assert 'id="createUserForm"' not in refs_section
     # Confirm reference dropdown picker is excluded from clinical, admin, and slides (slides uses multi-ref checkboxes)
-    assert 'const needsPicker = ["ask", "summary", "refs"].includes(mode);' in html
+    assert '/static/medref_core.js?v=' in html
+    core_js = client.get("/static/medref_core.js").get_data(as_text=True)
+    assert 'const needsPicker = ["ask", "summary", "refs"].includes(mode);' in core_js
 
 
 def test_favicon_and_hf_spaces_iframe_headers(env, monkeypatch):

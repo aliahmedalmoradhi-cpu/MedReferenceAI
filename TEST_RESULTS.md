@@ -1,9 +1,19 @@
-# MedReference AI — Test & Verification Results (Phase 2 P0 + Phase 3 P1 + Phase 4)
+# MedReference AI — Test & Verification Results (Phase 2 P0 → Phase 5 P2)
 
 **Date:** 2026-12-29  
-**Latest Branch Tested:** `dev/phase4-storage-and-scalability` (branched from `590eb49`)  
+**Latest Branch Tested:** `dev/phase5-p2-architecture-fts5` (branched from `27b27d1`)  
 **Test Runner:** `PYTHONPATH=. /tmp/medref-venv/bin/pytest -q` (Python 3.12.16, pytest 9.2.0)  
 **Test Data Policy:** 100% synthetic test accounts, authorized sample texts, and zero patient-identifiable data (PHI).
+
+---
+
+## Phase 5 (P2) Verification Results
+
+- **Full Pytest Suite:** **`63 / 63 PASSED`** (all 59 P0/P1/P4/v1/integration tests + 4 comprehensive Phase 5 tests in `tests/test_phase5_p2.py`), plus `py_compile`, `node --check` (`static/medref_core.js` + `static/v1_features.js`), and `pip check` clean.
+- **Frontend Separation & Cleanup (`test_p5_frontend_separation_dead_file_cleanup_and_asset_caching`):** Verified `app.py` reduced by ~3,467 lines, dead `static/app.js` & `static/style.css` removed, and `templates/index.html`, `static/medref.css`, `static/medref_core.js` served with `?v=<hash>` immutable 1-year caching and gzip compression.
+- **Soft Delete Trash, Restore & Privacy Isolation (`test_p5_soft_delete_trash_restore_purge_and_strict_privacy_real_postgres`):** Verified on real PostgreSQL 16: Soft Delete hides file from active library & downloads, moves it to owner's Trash, stays 100% invisible & unmodifiable (`403`) to other doctors AND Admin, restores cleanly with full downloadability, and purges permanently on demand.
+- **4 Clinical Encyclopedias SQLite FTS5 & HF Sync (`test_p5_four_clinical_encyclopedias_sqlite_fts5_hf_sync_and_ai_ask`):** Verified lazy HF Private Dataset `.sqlite.gz` sync, clean separation across UpToDate/AMBOSS/BMJ/Lexidrug, injection-safe FTS5 queries, and grounded `/api/ask` responses with exact page & source citations.
+- **External SQLite FTS5 Offloading (`test_p5_external_fts5_offload_zero_supabase_chunks_exact_page_citations`):** Verified on real PostgreSQL 16 that `EXTERNAL_FTS_ONLY=1` stores **`0` rows in Supabase `chunks`** while `/api/ask` retrieves exact `page=77` & `Chapter 12: Sepsis` verbatim quotes from external SQLite FTS5.
 
 ---
 

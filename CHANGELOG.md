@@ -4,6 +4,22 @@ All notable changes to MedReference AI are documented in this file.
 
 ---
 
+## [Unreleased — Phase 5 P2 Architecture, Soft Delete & SQLite FTS5] (`dev/phase5-p2-architecture-fts5`) — 2026-12-29
+> **Status:** Tested in isolated environment & local PostgreSQL 16 only. **NOT merged to `rebuild-v0-2` and NOT deployed to Production; zero paid services; zero live data deleted.**
+
+### Code Organization & Cleanup
+- **Separated Frontend from `app.py` (`templates/index.html`, `static/medref.css`, `static/medref_core.js`):** Extracted ~3,467 lines of inline HTML/CSS/JS out of `app.py` (reducing `app.py` from `7,420` to `~4,180` lines) with content-hashed `?v=...` URLs, immutable 1-year browser caching, and gzip compression — zero design or feature changes.
+- **Removed Dead Legacy Files:** Verified zero references across the entire codebase and deleted obsolete `static/app.js` and `static/style.css` stubs (and replaced the old `templates/index.html` stub).
+
+### Data Protection & Trash Bin
+- **Reference Soft Delete Trash & Restore (`app.py`, `templates/index.html`, `static/medref_core.js`):** Added non-destructive `books.deleted_at` / `deleted_by` columns and partial active unique index (`WHERE deleted_at = 0`). `DELETE /api/books/<id>` moves references to Trash by default; added `GET /api/books/trash`, `POST /api/books/<id>/restore`, and `DELETE /api/books/trash/<id>` (plus `?permanent=1`) with strict private/public ownership isolation and collapsible Library Trash UI.
+
+### SQLite FTS5 Clinical Encyclopedias & External Indexing (\$0 Supabase Savings)
+- **4 Clinical Encyclopedias Engine (`clinical_fts_engine.py`, `app.py`, `Dockerfile`):** Added `ClinicalEncyclopediaEngine` (UpToDate, AMBOSS, BMJ Best Practice, Lexidrug) using built-in SQLite FTS5 BM25 + lazy read-only sync from HF Private Dataset (`CLINICAL_DB_HF_REPO`, `.sqlite`/`.sqlite.gz`), exposing `GET /api/encyclopedias/status`, `GET /api/encyclopedias/search`, and grounded AI `/api/ask` integration (`book="encyclopedias"`, `enc:<source>`, or `include_encyclopedias=true`) with exact source/title/page citations and verbatim quotes.
+- **External SQLite FTS5 Textbook Offloader (`clinical_fts_engine.py`, `app.py`):** Added `ExternalReferenceFTSIndex` (`EXTERNAL_FTS_PATH`, optional `EXTERNAL_FTS_ONLY=1`) storing 0 chunks in Supabase Postgres while keeping exact `book_id`, `page`, and `section_label` citations.
+
+---
+
 ## [Unreleased — Phase 4 Zero-Dollar Scalable Storage] (`dev/phase4-storage-and-scalability`) — 2026-12-29
 > **Status:** Tested in isolated environment & local PostgreSQL 16 only. **NOT merged to `rebuild-v0-2` and NOT deployed to Production; zero live data migrated; \$0 budget strictly enforced.**
 

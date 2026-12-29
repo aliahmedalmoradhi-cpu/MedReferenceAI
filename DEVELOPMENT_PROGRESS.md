@@ -2,9 +2,22 @@
 
 **Last Updated:** 2026-12-29  
 **Production Branch (Untouched):** `rebuild-v0-2` @ `c9b89ca` (`https://bashar2584-medreferenceai.hf.space/`)  
-**Phase 3 (P1) Checkpoint:** `checkpoint-before-phase4` @ `590eb49`  
-**Active Phase 4 Branch:** `dev/phase4-storage-and-scalability`  
-**Current Phase:** Phase 4 — Zero-Dollar Scalable Storage (`100 GB Free → 1 TB+`), Resumable Uploads, Admin Storage Monitor & Gemini Free-Tier Guard — **Completed in Isolated Testing; Awaiting User Approval for Deployment / Phase 5**
+**Phase 4 Checkpoint:** `checkpoint-before-phase5` @ `27b27d1`  
+**Active Phase 5 (P2) Branch:** `dev/phase5-p2-architecture-fts5`  
+**Current Phase:** Phase 5 (P2) — Frontend Separation, Cleanup, Soft Delete Trash, 4 Clinical Encyclopedias SQLite FTS5 & External FTS5 Indexing — **Completed in Isolated Testing; Awaiting User Approval for Deployment / Phase 6**
+
+---
+
+## Phase 5 (P2) Completion Summary (\$0 Budget Enforced)
+
+| Requirement | Status | Details |
+| --- | --- | --- |
+| 1. Separate Frontend from `app.py` | Done | Extracted to `templates/index.html`, `static/medref.css`, `static/medref_core.js` with `?v=<hash>` immutable caching + gzip; `app.py` trimmed by ~3,467 lines with zero UI/feature regressions. |
+| 2. Clean Unused/Orphaned Files | Done | Confirmed 0 references and removed dead `static/app.js` & `static/style.css` stubs. |
+| 3. Reference Soft Delete Trash & Restore | Done | Added `books.deleted_at`/`deleted_by`, `/api/books/trash`, `/api/books/<id>/restore`, `/api/books/trash/<id>`, and Library Trash UI with strict privacy isolation. |
+| 4. 4 Clinical Encyclopedias via SQLite FTS5 & HF Private Dataset | Done | `ClinicalEncyclopediaEngine` supports UpToDate, AMBOSS, BMJ Best Practice, Lexidrug (separable + integrated into `/api/ask` AI search with exact citations & verbatim quotes). |
+| 5–6. External FTS5 Offloading & Citation Accuracy | Done | `ExternalReferenceFTSIndex` (`EXTERNAL_FTS_ONLY=1`) stores 0 chunks in Supabase Free while preserving exact `book_id`, `page`, and `section_label`. |
+| 7–8. Strict Privacy/Permissions & Full Tests | Done | Verified private Trash isolation (User B & Admin blocked from User A's private Trash) and `63/63` pytest suite. |
 
 ---
 

@@ -900,24 +900,25 @@ def test_frontend_dom_integrity_cache_busting_and_admin_modals(v1_env):
     import pathlib, re
 
     root = pathlib.Path(__file__).resolve().parent.parent
-    app_txt = (root / "app.py").read_text(encoding="utf-8")
+    core_txt = (root / "static" / "medref_core.js").read_text(encoding="utf-8")
     v1_txt = (root / "static" / "v1_features.js").read_text(encoding="utf-8")
 
-    # 1. Rendered home HTML must serve a dynamic cache-busting hash (not static ?v=1)
+    # 1. Rendered home HTML must serve dynamic cache-busting hashes for CSS, core JS, and v1 JS
     client = medref.app.test_client()
     home_html = client.get("/").get_data(as_text=True)
     assert '/static/v1_features.js?v=1"' not in home_html
+    assert re.search(r"/static/medref\.css\?v=[0-9a-f]{10}", home_html)
+    assert re.search(r"/static/medref_core\.js\?v=[0-9a-f]{10}", home_html)
     assert re.search(r"/static/v1_features\.js\?v=[0-9a-f]{10}", home_html)
     assert "MEDREFERENCE / 07" not in home_html
     assert 'id="admQId"' in home_html
     assert 'id="brandHome"' in home_html
 
-    # 2. Every $('id') referenced in static/v1_features.js and inline JS must exist in HTML or dynamic IDs
+    # 2. Every $('id') referenced in static/v1_features.js and static/medref_core.js must exist in HTML or dynamic IDs
     dom_ids = set(re.findall(r'\bid="([^"]+)"', home_html))
-    dyn_ids = set(re.findall(r'\.id\s*=\s*["\']([^"\']+)["\']', app_txt + "\n" + v1_txt))
+    dyn_ids = set(re.findall(r'\.id\s*=\s*["\']([^"\']+)["\']', core_txt + "\n" + v1_txt))
     all_ids = dom_ids | dyn_ids
-    inline_js = app_txt[app_txt.find("<script>"):app_txt.find("</script>")]
-    for src_name, src in (("static/v1_features.js", v1_txt), ("app.py", inline_js)):
+    for src_name, src in (("static/v1_features.js", v1_txt), ("static/medref_core.js", core_txt)):
         missing = [
             ref for ref in re.findall(r'\$\(["\']([^"\']+)["\']\)', src)
             if ref not in all_ids
@@ -929,7 +930,7 @@ def test_frontend_dom_integrity_cache_busting_and_admin_modals(v1_env):
     assert "/api/books/${b.id}/download" not in v1_txt
     assert "window.tab" not in v1_txt
     assert "window.quizAt" not in v1_txt
-    assert "groupBooksByCollection" in inline_js.split("function renderSlideBooksList")[1][:1200]
+    assert "groupBooksByCollection" in core_txt.split("function renderSlideBooksList")[1][:1200]
     # Consensus tab is hidden from visible navigation (multi-model works silently behind the scenes)
     nav_block = v1_txt.split("const NAV_GROUPS = [")[1].split("];")[0]
     assert 'id: "consensus"' not in nav_block
