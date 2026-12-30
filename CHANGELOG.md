@@ -115,3 +115,16 @@ All notable changes to MedReference AI are documented in this file.
 - **Zero-AI Reference Verification, Flag/Favorites, Similar Questions, SM-2 & Admin Correction:**
   - `POST /api/qbank/questions/<id>/verify` cross-checks against indexed references & 4 clinical encyclopedias via FTS5, explicitly flagging unconfirmed answers (`unverified`) without fabricating explanations.
   - Added Flag & Favorite (`POST /api/qbank/questions/<id>/mark`), Similar Questions (`GET /api/qbank/questions/<id>/similar`), Mistakes Review, SM-2 Spaced Repetition (`sm2_update`), Performance Stats (`GET /api/qbank/stats`), and Admin-only import & editing (`POST /api/admin/qbank/import`, `PATCH /api/admin/qbank/questions/<id>`).
+
+## Phase 9 — Deterministic Clinical Tools & NotebookLM-Style Academic PowerPoint Engine (2026-12-30)
+- **Deterministic Zero-AI Clinical Tools & Patient Privacy Guard (`clinical_tools.py`, `features_blueprint.py`):**
+  - Expanded existing calculators without duplication (`qtc` Bazett/Fridericia, `has_bled`, `pediatric_dose` weight-based dosing with max-daily cap).
+  - Added 100% deterministic zero-AI endpoints:
+    - `POST /api/clinical/abg` (`interpret_abg`: primary acid-base disorder, Winter's formula, albumin-corrected Anion Gap, Delta-Delta ratio, A-a gradient & P/F ARDS grading).
+    - `POST /api/clinical/ecg` (`interpret_ecg_metrics`: rate/rhythm, QTc, AV block, QRS/BBB, axis deviation, STEMI territory localization & red flags).
+    - `POST /api/clinical/serial-labs` (`analyze_serial_labs`: serial deltas, KDIGO AKI staging, rapid Na+ ODS safety guard, critical K+/Hb alerts).
+    - `POST /api/clinical/notes` (`build_clinical_note_template` + `scrub_patient_identifiers`: automatic patient PII redaction for names, MRNs, phones, emails + renal/hepatic drug dosing alerts).
+- **NotebookLM-Style Academic PowerPoint Engine (`pptx_builder.py`, `app.py`):**
+  - Added 6th editorial layout (`algorithm` therapeutic/diagnostic decision flowchart with directional arrows), selectable `design_style` (`notebook_editorial`, `mrcp_navy`, `academic_ivory`, `clinical_dark`), and `detail_level` (`concise`, `board`, `comprehensive`) anti-crowding caps.
+  - Enforced strict citation hygiene via `_strip_inline_citations()`: zero inline citations, reference names, or page numbers on cover or content slides — all verified references, editions, and exact page numbers consolidated exclusively on the Final Verified References slide.
+  - Added on-demand non-saved `POST /api/slides/pptx` streaming endpoint (zero automatic disk/DB storage).

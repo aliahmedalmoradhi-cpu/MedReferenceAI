@@ -133,3 +133,10 @@
   - Multi-format native parsers (`PDF`, `JSON`, `JSONL.GZ`, `SQLite`, `CSV`, `ZIP`) + SM-2 Spaced Repetition math.
   - Real PostgreSQL 16 end-to-end workflow: Admin multi-format import + compressed `.jsonl.gz` archive + duplicate skipping, Board/Specialty/Chapter/Year/Source filtering, Study Mode & Timed Exam Mode with answer locking (`409`), English explanation + Remember Box + distractor wrong-reasons, Zero-AI Reference Verification (`verified_by_reference` vs `unverified`), Flag/Favorites/Mistakes/Similar/Stats with per-user isolation, and Admin question correction.
 - **Regression & Static Checks:** DOM/bank regression (`2/2`), `py_compile` (9 modules), `node --check` (`medref_core.js`, `v1_features.js`), and `pip check` all passed cleanly (`72 / 72` cumulative).
+
+## Phase 9 Test Results (`dev/phase9-clinical-tools-pptx`, 2026-12-30)
+- **Phase 9 Suite (`tests/test_phase9_clinical_pptx.py`):** `2 / 2 passed` (`0` failed):
+  - Deterministic zero-AI verification of QTc, Corrected Na+/Ca++, Anion Gap, HAS-BLED, Weight-Based Dosing, ABG (Winter's/AG/Delta-Delta/P:F), ECG (Inferior STEMI/AV block/QTc/LAD), Serial Labs (KDIGO AKI/ODS Na+ guard/Hb drop), and PII Scrubber + SOAP Clinical Note builder.
+  - 8-slide Arab Board / MRCP DKA `.pptx` generation & round-trip `python-pptx` inspection confirming 6 varied layouts (including `algorithm` flowchart & native editable table), `0` inline citations on cover/content slides, `0` speaker notes, and all verified references + editions + page numbers on Slide 8 only.
+- **Sample Deck Verification:** Generated `MedReferenceAI-DKA-ArabBoard-Sample.pptx` (`622,122` bytes) in artifact scratch directory.
+- **Regression & Static Checks:** Calculator & PPTX regression (`4/4`), `py_compile` (9 modules), `node --check`, and `pip check` all passed cleanly (`74 / 74` cumulative).

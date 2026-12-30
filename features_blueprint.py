@@ -30,9 +30,14 @@ from psycopg.types.json import Jsonb
 
 from clinical_tools import (
     MEDICAL_SYSTEMS,
+    analyze_serial_labs,
     build_anki_csv,
+    build_clinical_note_template,
     calculate_medical_score,
     classify_medical_system,
+    interpret_abg,
+    interpret_ecg_metrics,
+    scrub_patient_identifiers,
     normalize_system_name,
 )
 from document_processor import DocumentProcessingError, _decompress_gzip_bounded, sanitize_filename
@@ -240,6 +245,43 @@ def register_v1_features(
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
         return jsonify(out)
+
+    @bp.post("/api/clinical/abg")
+    @require_auth()
+    def run_abg_interpreter(user_row):
+        """100% deterministic ABG interpreter (Winter's formula, AG, Delta-Delta, A-a, P/F) — 0 AI calls."""
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(interpret_abg(data))
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+
+    @bp.post("/api/clinical/ecg")
+    @require_auth()
+    def run_ecg_interpreter(user_row):
+        """100% deterministic ECG interval, rhythm, axis & STEMI territory interpreter — 0 AI calls."""
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(interpret_ecg_metrics(data))
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+
+    @bp.post("/api/clinical/serial-labs")
+    @require_auth()
+    def run_serial_labs_local(user_row):
+        """100% deterministic serial lab trend & KDIGO AKI / Na+ correction safety analyzer — 0 AI calls."""
+        data = request.get_json(silent=True) or {}
+        try:
+            return jsonify(analyze_serial_labs(data.get("series") or []))
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+
+    @bp.post("/api/clinical/notes")
+    @require_auth()
+    def run_clinical_note_builder(user_row):
+        """100% deterministic de-identified SOAP/Meeting clinical note builder with PII scrubbing — 0 AI calls."""
+        data = request.get_json(silent=True) or {}
+        return jsonify(build_clinical_note_template(data))
 
     # ------------------------------------------------------------------
     # 3. Side-by-Side Reference Comparison (Guideline vs Textbook Diff)

@@ -3623,17 +3623,17 @@ Return ONLY valid JSON matching this exact schema:
     {{
       "kicker": "Short 2-3 word section tag (e.g., PATHOPHYSIOLOGY / DIAGNOSTIC WORKUP / FIRST-LINE THERAPY)",
       "title": "Clear, descriptive slide title (NEVER 'Key point 1')",
-      "layout": "Choose the best visual layout for this slide's content: split_visual | bento | timeline | comparison | spotlight",
+      "layout": "Choose the best visual layout for this slide's content: split_visual | bento | algorithm | timeline | comparison | spotlight",
       "visual_theme": "cardio | pulmo | nephro | neuro | gi | hemato | endo | infectious | pharma | labs | emergency",
       "key_stat": "Optional punchy number, cutoff, or label directly from the passage (e.g., 'BP < 130/80' or 'MIC <= 0.125')",
       "key_stat_label": "Short 2-5 word caption explaining key_stat",
       "bullets": [
-        "Bold Concept Lead: concise 1-line clinical detail (no Markdown asterisks)",
+        "Bold Concept Lead: concise 1-line clinical detail (no Markdown asterisks, NO inline citations or page numbers)",
         "Bold Concept Lead: concise 1-line clinical detail",
         "Bold Concept Lead: concise 1-line clinical detail",
         "Bold Concept Lead: concise 1-line clinical detail"
       ],
-      "takeaway": "One crisp high-yield clinical bottom-line sentence summarizing this slide",
+      "takeaway": "One crisp high-yield clinical bottom-line sentence summarizing this slide (NO inline citations or page numbers)",
       "table": {{"headers": ["Feature", "Clinical Detail"], "rows": [["Row 1 Col 1", "Row 1 Col 2"]]}},
       "source": 1,
       "quote": "Exact verbatim 8-450 character substring copied directly from that same passage's text field in its original language"
@@ -3642,9 +3642,10 @@ Return ONLY valid JSON matching this exact schema:
 }}
 
 Rules:
-- Create up to {max_content_slides} well-organized content slides (excluding cover and references slides) in logical clinical teaching order (Overview -> Pathophysiology -> Clinical Features -> Differential/Criteria -> Investigations -> Management Algorithm -> Complications/Red Flags -> Key Pearls) covering ONLY sections supported by the supplied passages.
+- Create up to {max_content_slides} well-organized Arab Board / MRCP level content slides (excluding cover and references slides) in logical clinical teaching order covering ONLY sections supported by the supplied passages.
 - VARY the `layout` across consecutive slides so the deck looks like a bespoke NotebookLM visual presentation:
-  - Use `split_visual` for overview/clinical features, `bento` for 3-4 distinct pillars/mechanisms, `timeline` for step-by-step management or diagnostic pathways, `comparison` (with a compact `table`) for criteria/differentials/drug comparisons, and `spotlight` for red flags/complications/clinical pearls.
+  - Use `split_visual` for overview/clinical features, `bento` for 3-4 distinct pillars/mechanisms, `algorithm` for step-by-step therapeutic/diagnostic decision pathways, `timeline` for staged progression/workup, `comparison` (with a compact `table`) for criteria/differentials/drug comparisons, and `spotlight` for red flags/complications/clinical pearls.
+- NEVER place reference names, editions, or page numbers inside slide titles, bullets, tables, or takeaways; all verified citations are rendered automatically on the final References slide only.
 - Format EVERY bullet as `"Short Concept Label: crisp explanation"` (3 to 5 concise bullets per slide; avoid walls of text).
 - Include `table` ONLY on `comparison` slides (omit or set null on other layouts).
 - Every slide MUST be directly supported by its own exact verbatim quote from the cited passage id (1..N).
@@ -4394,7 +4395,27 @@ def export_presentation(user_row, chat_id: int):
         return jsonify(error="Saved response could not be read"), 400
     if result.get("mode") != "slides" or not result.get("sources"):
         return jsonify(error="No source-supported presentation points are available"), 400
+    style = (request.args.get("design_style") or result.get("design_style") or "notebook_editorial").strip().lower()
+    detail = (request.args.get("detail_level") or result.get("detail_level") or "board").strip().lower()
+    result["design_style"] = style
+    result["detail_level"] = detail
     output, download_name = build_topic_presentation_pptx(result, row["question"])
+    return send_file(
+        output,
+        as_attachment=True,
+        download_name=download_name,
+        mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    )
+
+
+@app.post("/api/slides/pptx")
+@require_auth(pro=True)
+def render_pptx_on_demand(user_row):
+    """Generate and stream an editable NotebookLM-style PPTX on demand without auto-saving it to DB or disk."""
+    data = get_json_object()
+    if not isinstance(data.get("slides"), list) or not data["slides"]:
+        return jsonify(error="Provide verified slides payload / قدّم بيانات الشرائح الموثّقة"), 400
+    output, download_name = build_topic_presentation_pptx(data, str(data.get("deck_title") or "MedReference AI"))
     return send_file(
         output,
         as_attachment=True,

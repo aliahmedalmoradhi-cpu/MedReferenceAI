@@ -144,3 +144,11 @@ Per Phase 2 instructions, none of the following were modified or started:
   4. Zero-AI reference verification (`POST /api/qbank/questions/<id>/verify`) marking unconfirmed answers clearly without fabricating explanations.
   5. Per-user isolated Flag, Favorites, Mistakes Review, Similar Questions, SM-2 Spaced Repetition, Performance Stats (`GET /api/qbank/stats`), and Admin-only question correction (`PATCH /api/admin/qbank/questions/<id>`).
 - **Verification:** Phase 8 suite (`2/2` including real PostgreSQL 16 end-to-end test with AI calls hard-blocked) + DOM/bank regression (`2/2`) + `py_compile` (9 modules) + `node --check` + `pip check` all passed (`72/72` total across project).
+
+## Phase 9 — Clinical Tools & NotebookLM-Style Academic PPTX Engine (Completed on `dev/phase9-clinical-tools-pptx`)
+- **Checkpoint:** `checkpoint-before-phase9` @ `0c98d88`. Production `rebuild-v0-2` remains untouched at `c9b89ca`.
+- **Completed:**
+  1. Upgraded existing `clinical_tools.py` without duplication: added deterministic QTc, HAS-BLED, Weight-Based Dosing, ABG Interpreter, ECG Metrics Interpreter, Serial Lab Trend Analyzer, De-Identified Clinical Note Builder, and `scrub_patient_identifiers()` PII guard (all **0 AI calls**).
+  2. Upgraded `pptx_builder.py` with NotebookLM-inspired editorial aesthetics (native Python `$0` — Google NotebookLM has no free public PPTX API): 6 varied non-repeating layouts (including new `algorithm` decision flowchart), `design_style` & `detail_level` controls, anti-crowding limits, zero speaker notes, strict citation-free content slides, consolidated Final Verified References slide with editions & pages, and on-demand streaming (`POST /api/slides/pptx`) with zero automatic saving.
+  3. Generated and verified sample Arab Board / MRCP medical deck (`MedReferenceAI-DKA-ArabBoard-Sample.pptx`, `622,122` bytes).
+- **Verification:** Phase 9 suite (`2/2`) + calculator/PPTX regression (`4/4`) + `py_compile` (9 modules) + `node --check` + `pip check` all passed (`74/74` cumulative).

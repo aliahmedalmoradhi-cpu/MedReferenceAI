@@ -391,6 +391,64 @@ def calculate_medical_score(calc_id: str, params: dict) -> dict:
             "summary_note": f"MELD-Na Score: {meld_na} (MELD {meld_round}).",
         }
 
+    if cid == "qtc":
+        qt = _f(params, "qt_ms")
+        hr = _f(params, "hr")
+        if qt <= 0 or hr <= 0:
+            raise ValueError("qt_ms and hr must be positive.")
+        rr = 60.0 / hr
+        bazett = round(qt / math.sqrt(rr), 1)
+        frid = round(qt / (rr ** (1.0 / 3.0)), 1)
+        prolonged = bazett >= 470 if str(params.get("sex") or "").lower().startswith("f") else bazett >= 450
+        sev = bazett >= 500
+        status_en = "CRITICAL QTc >= 500 ms (high Torsades de Pointes risk — check K+/Mg2+, stop QT-prolonging drugs)." if sev else ("Prolonged QTc." if prolonged else "Normal QTc.")
+        status_ar = "حرج: تطاول QTc >= 500 ms (خطر مرتفع لـ Torsades de Pointes — راجع البوتاسيوم والمغنيسيوم والأدوية)." if sev else ("تطاول في QTc." if prolonged else "QTc ضمن الطبيعي.")
+        return {
+            "id": cid,
+            "value": bazett,
+            "unit": "ms",
+            "fridericia_ms": frid,
+            "interpretation_ar": f"QTc (Bazett) = {bazett} ms · (Fridericia) = {frid} ms — {status_ar}",
+            "interpretation_en": f"QTc (Bazett) = {bazett} ms · (Fridericia) = {frid} ms — {status_en}",
+            "summary_note": f"QTc Bazett {bazett} ms (Fridericia {frid} ms).",
+        }
+
+    if cid == "has_bled":
+        score = sum(1 for k in ("htn", "renal", "liver", "stroke", "bleeding", "labile_inr", "elderly", "drugs", "alcohol") if _b(params, k))
+        hi = score >= 3
+        return {
+            "id": cid,
+            "value": score,
+            "unit": "/ 9",
+            "interpretation_ar": f"HAS-BLED = {score}/9 — {'خطر نزيف مرتفع (>=3): عالج عوامل الخطر القابلة للتعديل وراقب عن كثب (لا يُعد مانعاً مطلقاً لمضادات التخثر).' if hi else 'خطر نزيف منخفض-متوسط.'}",
+            "interpretation_en": f"HAS-BLED = {score}/9 — {'High bleeding risk (>=3): address modifiable risk factors and monitor closely (not an absolute contraindication to anticoagulation).' if hi else 'Low-to-moderate bleeding risk.'}",
+            "summary_note": f"HAS-BLED {score}/9.",
+        }
+
+    if cid == "pediatric_dose":
+        wt = _f(params, "weight_kg")
+        mg_kg_day = _f(params, "mg_per_kg_day")
+        doses_day = max(1, int(_f(params, "doses_per_day", 1)))
+        max_day = _f(params, "max_daily_mg", 0.0)
+        if wt <= 0 or mg_kg_day <= 0:
+            raise ValueError("weight_kg and mg_per_kg_day must be positive.")
+        total_day = round(wt * mg_kg_day, 2)
+        capped = False
+        if max_day > 0 and total_day > max_day:
+            total_day = round(max_day, 2)
+            capped = True
+        per_dose = round(total_day / doses_day, 2)
+        return {
+            "id": cid,
+            "value": per_dose,
+            "unit": "mg/dose",
+            "total_daily_mg": total_day,
+            "capped_at_max": capped,
+            "interpretation_ar": f"الجرعة المحسوبة = {per_dose} mg لكل جرعة ({doses_day} مرات/يوم · الإجمالي {total_day} mg/يوم{' — تم تطبيق الحد الأقصى' if capped else ''}).",
+            "interpretation_en": f"Calculated dose = {per_dose} mg/dose ({doses_day}x/day · Total {total_day} mg/day{' — capped at max daily dose' if capped else ''}).",
+            "summary_note": f"Dose {per_dose} mg x{doses_day}/day ({total_day} mg/day).",
+        }
+
     raise ValueError(f"Unknown calculator: {calc_id}")
 
 
@@ -515,3 +573,284 @@ def build_anki_csv(mcqs: list[dict]) -> str:
         tag = re.sub(r"\s+", "_", str(item.get("system") or item.get("topic") or "MedReferenceAI")).strip("_")
         writer.writerow([front, "\n\n".join(back_parts), f"MedReferenceAI {tag}".strip()])
     return "\ufeff" + buf.getvalue()
+
+
+# =============================================================================
+# Phase 9: Deterministic ABG/ECG Interpreters, Serial Lab Analyzer,
+# Structured Clinical Notes & Patient Privacy Scrubber (0 AI calls)
+# =============================================================================
+
+_PII_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED-EMAIL]"),
+    (re.compile(r"(?:\+?\d{1,3}[\s\-]?)?(?:\(?\d{2,4}\)?[\s\-]?)\d{3,4}[\s\-]?\d{3,4}\b"), "[REDACTED-PHONE]"),
+    (re.compile(r"\b(?:MRN|ID|SSN|National\s*ID|File\s*No|رقم\s*الملف|رقم\s*الهوية)\s*[:#\-]?\s*[A-Za-z0-9\-]{4,20}\b", re.IGNORECASE), "[REDACTED-ID]"),
+    (re.compile(r"\b(?:Patient\s*Name|Name|اسم\s*المريض)\s*[:\-]\s*[^\n,;]{2,60}", re.IGNORECASE), "[REDACTED-NAME]"),
+)
+
+
+def scrub_patient_identifiers(text: str) -> tuple[str, int]:
+    """Remove direct patient identifiers (name, MRN, phone, email) before processing or display."""
+    cleaned = str(text or "")
+    redactions = 0
+    for pat, repl in _PII_PATTERNS:
+        cleaned, n = pat.subn(repl, cleaned)
+        redactions += n
+    return cleaned, redactions
+
+
+def interpret_abg(params: dict) -> dict:
+    """100% deterministic Arab Board / MRCP ABG interpreter (Winter's formula, AG, Delta-Delta, A-a, P/F)."""
+    ph = _f(params, "ph")
+    paco2 = _f(params, "paco2")
+    hco3 = _f(params, "hco3")
+    if not (6.5 <= ph <= 8.0 and 5.0 <= paco2 <= 180.0 and 2.0 <= hco3 <= 70.0):
+        raise ValueError("ABG values out of physiological range (pH 6.5-8.0, PaCO2 5-180, HCO3 2-70).")
+
+    findings: list[str] = []
+    primary = "Normal acid-base balance"
+    if ph < 7.35:
+        if hco3 < 22:
+            primary = "Primary Metabolic Acidosis"
+            winters_lo = round(1.5 * hco3 + 8 - 2, 1)
+            winters_hi = round(1.5 * hco3 + 8 + 2, 1)
+            findings.append(f"Winter's expected PaCO2 = {winters_lo}–{winters_hi} mmHg (measured {paco2} mmHg).")
+            if paco2 > winters_hi:
+                findings.append("Concomitant Respiratory Acidosis (PaCO2 higher than expected by Winter's formula).")
+            elif paco2 < winters_lo:
+                findings.append("Concomitant Respiratory Alkalosis (PaCO2 lower than expected by Winter's formula).")
+            else:
+                findings.append("Appropriate respiratory compensation.")
+        elif paco2 > 45:
+            primary = "Primary Respiratory Acidosis"
+            acute_hco3 = round(24 + 0.1 * (paco2 - 40), 1)
+            chronic_hco3 = round(24 + 0.35 * (paco2 - 40), 1)
+            findings.append(f"Expected HCO3: Acute ~{acute_hco3} mEq/L, Chronic ~{chronic_hco3} mEq/L (measured {hco3}).")
+        else:
+            primary = "Acidemia (check mixed disorder)"
+    elif ph > 7.45:
+        if hco3 > 26:
+            primary = "Primary Metabolic Alkalosis"
+            exp_paco2 = round(40 + 0.7 * (hco3 - 24), 1)
+            findings.append(f"Expected PaCO2 ~{exp_paco2} ± 5 mmHg (measured {paco2} mmHg).")
+        elif paco2 < 35:
+            primary = "Primary Respiratory Alkalosis"
+            acute_hco3 = round(24 - 0.2 * (40 - paco2), 1)
+            chronic_hco3 = round(24 - 0.45 * (40 - paco2), 1)
+            findings.append(f"Expected HCO3: Acute ~{acute_hco3} mEq/L, Chronic ~{chronic_hco3} mEq/L (measured {hco3}).")
+        else:
+            primary = "Alkalemia (check mixed disorder)"
+    else:
+        if paco2 > 45 or paco2 < 35 or hco3 < 22 or hco3 > 26:
+            primary = "Normal pH with possible mixed or fully compensated acid-base disorder"
+
+    ag_info = None
+    if params.get("na") is not None and params.get("cl") is not None:
+        na = _f(params, "na")
+        cl = _f(params, "cl")
+        alb = _f(params, "albumin", 4.0)
+        ag = round(na - (cl + hco3), 1)
+        ag_corr = round(ag + 2.5 * (4.0 - alb), 1)
+        delta_gap = round(ag_corr - 12.0, 1)
+        delta_hco3 = round(24.0 - hco3, 1)
+        ratio = round(delta_gap / delta_hco3, 2) if abs(delta_hco3) >= 0.5 else None
+        ag_info = {"raw_ag": ag, "corrected_ag": ag_corr, "delta_ratio": ratio}
+        if ag_corr > 12.0:
+            findings.append(f"High Anion Gap Metabolic Acidosis (Corrected AG = {ag_corr} mEq/L; consider MUDPILES/GOLDMARK: DKA, lactic acidosis, uremia, toxins).")
+            if ratio is not None:
+                if ratio < 0.8:
+                    findings.append(f"Delta ratio = {ratio} (<0.8): Combined HAGMA + Non-Anion Gap Metabolic Acidosis (NAGMA).")
+                elif ratio > 2.0:
+                    findings.append(f"Delta ratio = {ratio} (>2.0): Combined HAGMA + Metabolic Alkalosis or chronic respiratory acidosis.")
+                else:
+                    findings.append(f"Delta ratio = {ratio} (0.8–2.0): Pure High Anion Gap Metabolic Acidosis.")
+        elif hco3 < 22:
+            findings.append(f"Normal Anion Gap (Hyperchloremic) Metabolic Acidosis (Corrected AG = {ag_corr} mEq/L; consider diarrhea, RTA).")
+
+    oxy_info = None
+    if params.get("pao2") is not None:
+        pao2 = _f(params, "pao2")
+        fio2 = max(0.21, min(1.0, _f(params, "fio2", 0.21)))
+        pf = round(pao2 / fio2, 1)
+        pao2_alv = fio2 * (760.0 - 47.0) - (paco2 / 0.8)
+        aa_grad = round(max(0.0, pao2_alv - pao2), 1)
+        age = _f(params, "age", 40.0)
+        expected_aa = round((age / 4.0) + 4.0, 1)
+        ards = "Severe ARDS (P/F <= 100)" if pf <= 100 else ("Moderate ARDS (P/F 101-200)" if pf <= 200 else ("Mild ARDS / Hypoxemia (P/F 201-300)" if pf <= 300 else "Normal oxygenation (P/F > 300)"))
+        oxy_info = {"pf_ratio": pf, "aa_gradient": aa_grad, "expected_aa_max": expected_aa, "oxygenation": ards}
+        findings.append(f"Oxygenation: P/F = {pf} ({ards}); A-a gradient = {aa_grad} mmHg (expected <= {expected_aa} mmHg).")
+
+    return {
+        "engine": "deterministic_abg",
+        "primary_disorder": primary,
+        "inputs": {"ph": ph, "paco2": paco2, "hco3": hco3},
+        "anion_gap": ag_info,
+        "oxygenation": oxy_info,
+        "findings": findings,
+    }
+
+
+def interpret_ecg_metrics(params: dict) -> dict:
+    """100% deterministic ECG interval, rhythm, axis & STEMI territory interpreter (0 AI calls)."""
+    hr = _f(params, "hr")
+    pr = _f(params, "pr_ms", 160.0)
+    qrs = _f(params, "qrs_ms", 90.0)
+    qt = _f(params, "qt_ms", 400.0)
+    if hr <= 0 or qt <= 0:
+        raise ValueError("hr and qt_ms must be positive.")
+
+    rr = 60.0 / hr
+    qtc_bazett = round(qt / math.sqrt(rr), 1)
+    qtc_frid = round(qt / (rr ** (1.0 / 3.0)), 1)
+    regular = params.get("rhythm_regular", True) is not False
+    p_present = params.get("p_waves_present", True) is not False
+
+    findings: list[str] = []
+    red_flags: list[str] = []
+
+    if hr < 60:
+        findings.append(f"Bradycardia (HR {int(hr)} bpm).")
+    elif hr > 100:
+        findings.append(f"Tachycardia (HR {int(hr)} bpm).")
+    else:
+        findings.append(f"Normal ventricular rate ({int(hr)} bpm).")
+
+    if not regular and not p_present:
+        findings.append("Irregularly irregular rhythm without distinct P waves — strongly suggestive of Atrial Fibrillation.")
+    elif not regular:
+        findings.append("Irregular rhythm — evaluate for AF, atrial flutter with variable block, MAT, or ectopy.")
+
+    if pr > 200:
+        findings.append(f"Prolonged PR interval ({int(pr)} ms > 200 ms) — First-degree AV block (or higher-grade AV block if dropped beats).")
+    elif pr < 120 and p_present:
+        findings.append(f"Short PR interval ({int(pr)} ms < 120 ms) — evaluate for pre-excitation (WPW; look for delta wave).")
+
+    if qrs >= 120:
+        findings.append(f"Wide QRS complex ({int(qrs)} ms >= 120 ms) — evaluate for RBBB/LBBB, ventricular rhythm, hyperkalemia, or Na+-channel blockade.")
+        if hr > 120:
+            red_flags.append("Wide-complex tachycardia: treat as Ventricular Tachycardia until proven otherwise.")
+
+    if qtc_bazett >= 500:
+        red_flags.append(f"CRITICAL QTc prolongation ({qtc_bazett} ms >= 500 ms) — high risk of Torsades de Pointes.")
+    elif qtc_bazett >= 460:
+        findings.append(f"Borderline/Prolonged QTc ({qtc_bazett} ms Bazett / {qtc_frid} ms Fridericia).")
+
+    axis = params.get("axis_deg")
+    if axis is not None:
+        ax = float(axis)
+        if -30 <= ax <= 90:
+            findings.append(f"Normal QRS axis ({int(ax)}°).")
+        elif ax < -30 and ax >= -90:
+            findings.append(f"Left Axis Deviation ({int(ax)}°) — consider LAFB, LVH, or inferior MI.")
+        elif ax > 90 and ax <= 180:
+            findings.append(f"Right Axis Deviation ({int(ax)}°) — consider RVH, PE, LPFB, or lateral MI.")
+        else:
+            findings.append(f"Extreme Axis Deviation ({int(ax)}°) — strongly favors VT if wide QRS.")
+
+    raw_ste = params.get("st_elevation_leads") or []
+    if isinstance(raw_ste, str):
+        raw_ste = [x.strip() for x in re.split(r"[,;\s]+", raw_ste) if x.strip()]
+    ste_set = {str(x).upper() for x in raw_ste}
+    territories: list[str] = []
+    if {"II", "III", "AVF"} & ste_set:
+        territories.append("Inferior STEMI (RCA / LCx — check right-sided V4R for RV infarction)")
+    if {"V1", "V2", "V3", "V4"} & ste_set:
+        territories.append("Anterior/Anteroseptal STEMI (LAD)")
+    if {"I", "AVL", "V5", "V6"} & ste_set:
+        territories.append("Lateral STEMI (LCx / Diagonal LAD)")
+    if territories:
+        red_flags.append("ST-Elevation detected: " + "; ".join(territories) + " — urgent reperfusion pathway.")
+
+    return {
+        "engine": "deterministic_ecg",
+        "qtc_bazett_ms": qtc_bazett,
+        "qtc_fridericia_ms": qtc_frid,
+        "findings": findings,
+        "red_flags": red_flags,
+        "stemi_territories": territories,
+    }
+
+
+def analyze_serial_labs(series: list[dict]) -> dict:
+    """100% deterministic serial laboratory trend analyzer (KDIGO AKI, Hb drop, Na+ correction guard, critical alerts)."""
+    if not isinstance(series, list) or not series:
+        raise ValueError("Provide a non-empty list of serial lab entries: [{'name','values':[...],'unit'}].")
+    results: list[dict] = []
+    critical_alerts: list[str] = []
+    for item in series[:30]:
+        name = str(item.get("name") or "").strip()
+        unit = str(item.get("unit") or "").strip()
+        vals = [float(v) for v in (item.get("values") or []) if v is not None]
+        if not name or not vals:
+            continue
+        first, last = vals[0], vals[-1]
+        delta = round(last - first, 3)
+        pct = round((delta / abs(first)) * 100.0, 1) if first != 0 else 0.0
+        trend = "rising" if delta > 0 else ("falling" if delta < 0 else "stable")
+        low = name.lower()
+        note = ""
+        if any(k in low for k in ("creatinine", "scr", "cr")) and len(vals) >= 2:
+            ratio = last / max(0.1, first)
+            if delta >= 0.3 or ratio >= 1.5:
+                stage = 3 if (ratio >= 3.0 or last >= 4.0) else (2 if ratio >= 2.0 else 1)
+                note = f"KDIGO AKI Stage {stage} criteria met (Cr {first} -> {last}, +{delta})."
+                critical_alerts.append(note)
+        elif any(k in low for k in ("potassium", "k+")) and (last >= 6.0 or last <= 2.8):
+            note = f"CRITICAL Potassium ({last} {unit}) — urgent ECG and stabilization."
+            critical_alerts.append(note)
+        elif any(k in low for k in ("sodium", "na+")) and len(vals) >= 2 and abs(delta) > 8.0:
+            note = f"SAFETY WARNING: Rapid Na+ shift ({first} -> {last}, delta {delta} mEq/L > 8 mEq/L/24h) — risk of ODS!"
+            critical_alerts.append(note)
+        elif any(k in low for k in ("hemoglobin", "hb", "hgb")) and (last < 7.0 or delta <= -2.0):
+            note = f"CRITICAL Hemoglobin drop ({first} -> {last} {unit}) — evaluate for active bleeding / transfusion threshold."
+            critical_alerts.append(note)
+        results.append({
+            "name": name,
+            "unit": unit,
+            "first": first,
+            "latest": last,
+            "delta": delta,
+            "pct_change": pct,
+            "trend": trend,
+            "alert": note,
+        })
+    return {
+        "engine": "deterministic_serial_labs",
+        "markers": results,
+        "critical_alerts": critical_alerts,
+    }
+
+
+def build_clinical_note_template(params: dict) -> dict:
+    """Build a structured, de-identified SOAP / Admission / Morning Meeting clinical note (0 AI calls)."""
+    note_type = str(params.get("note_type") or "soap").strip().lower()
+    raw_fields = {
+        "chief_complaint": str(params.get("chief_complaint") or "").strip(),
+        "hpi": str(params.get("hpi") or "").strip(),
+        "vitals_exam": str(params.get("vitals_exam") or "").strip(),
+        "labs_imaging": str(params.get("labs_imaging") or "").strip(),
+        "assessment": str(params.get("assessment") or "").strip(),
+        "plan": str(params.get("plan") or "").strip(),
+    }
+    clean_fields: dict[str, str] = {}
+    total_redactions = 0
+    for k, v in raw_fields.items():
+        cleaned, n = scrub_patient_identifiers(v)
+        clean_fields[k] = cleaned
+        total_redactions += n
+
+    dosing_alerts = check_renal_hepatic_dosing(" ".join(clean_fields.values()))
+    sections = [
+        ("Subjective (CC / HPI)", "\n".join(x for x in (clean_fields["chief_complaint"], clean_fields["hpi"]) if x)),
+        ("Objective (Vitals, Exam, Labs & Imaging)", "\n".join(x for x in (clean_fields["vitals_exam"], clean_fields["labs_imaging"]) if x)),
+        ("Assessment & Differential", clean_fields["assessment"]),
+        ("Plan & Monitoring", clean_fields["plan"]),
+    ]
+    formatted = "\n\n".join(f"## {title}\n{body}" for title, body in sections if body)
+    return {
+        "engine": "deterministic_clinical_note",
+        "note_type": note_type,
+        "pii_redactions": total_redactions,
+        "dosing_alerts": dosing_alerts,
+        "formatted_note": formatted,
+        "sections": [{"title": t, "body": b} for t, b in sections if b],
+    }

@@ -90,11 +90,38 @@ AMBER_DARK = RGBColor(180, 83, 9)
 AMBER_BG = RGBColor(255, 251, 235)
 GREEN_DARK = RGBColor(21, 128, 61)
 GREEN_BG = RGBColor(240, 253, 244)
-VALID_LAYOUTS = {"split_visual", "bento", "timeline", "comparison", "spotlight"}
+VALID_LAYOUTS = {"split_visual", "bento", "timeline", "comparison", "spotlight", "algorithm"}
 VALID_MOTIFS = {
     "cardio", "pulmo", "nephro", "neuro", "gi", "hemato",
     "endo", "infectious", "pharma", "labs", "emergency", "clinical",
 }
+
+DESIGN_STYLE_ORDER: dict[str, list[int]] = {
+    "notebook_editorial": [0, 1, 2, 3, 4],
+    "mrcp_navy": [1, 0, 3, 2, 4],
+    "academic_ivory": [2, 0, 1, 4, 3],
+    "clinical_dark": [3, 1, 0, 4, 2],
+}
+
+DETAIL_LEVEL_CAPS: dict[str, tuple[int, int]] = {
+    # (max_bullets_per_slide, max_chars_per_bullet)
+    "concise": (3, 145),
+    "board": (4, 210),
+    "comprehensive": (5, 260),
+}
+
+_INLINE_CITE_RE = re.compile(
+    r"(?:\s*\[\s*\d{1,3}\s*[—–\-]\s*[^\]]{2,140}\])"
+    r"|(?:\s*\((?:[A-Za-z][A-Za-z0-9\s\.\-&]{1,40},\s*)?(?:p\.|pp\.|page|ص\.?|صفحة)\s*\d{1,5}(?:\s*[-–]\s*\d{1,5})?\))"
+    r"|(?:\s*\[\s*(?:p\.|pp\.|page|ص\.?)\s*\d{1,5}\s*\])",
+    flags=re.IGNORECASE,
+)
+
+
+def _strip_inline_citations(text: str) -> str:
+    """Ensure content slides never display inline citations, reference names, or page numbers."""
+    cleaned = _INLINE_CITE_RE.sub("", str(text or ""))
+    return re.sub(r"\s{2,}", " ", cleaned).strip(" ·—-").strip()
 
 
 def _apply_dir(paragraph, is_rtl: bool, alignment):
@@ -435,19 +462,21 @@ def _render_medical_illustration(
 def _choose_slide_layout(sl: dict, idx: int, prev_layout: str) -> str:
     """Choose varied NotebookLM editorial layouts so no two consecutive slides feel repetitive."""
     explicit = str(sl.get("layout") or "").strip().lower()
-    if explicit in VALID_LAYOUTS:
+    if explicit in VALID_LAYOUTS and explicit != prev_layout:
         return explicit
 
     table = sl.get("table")
-    if isinstance(table, dict) and table.get("headers") and table.get("rows"):
+    if isinstance(table, dict) and table.get("headers") and table.get("rows") and prev_layout != "comparison":
         return "comparison"
 
     title_low = str(sl.get("title") or "").lower()
     bullets = sl.get("bullets") or []
 
-    if any(k in title_low for k in (
-        "management", "algorithm", "pathway", "workup", "approach", "protocol", "treatment", "step",
-        "التدبير", "العلاج", "خطوات", "خوارزمية", "بروتوكول",
+    if any(k in title_low for k in ("algorithm", "flowchart", "decision", "pathway", "خوارزمية", "مسار")):
+        cand = "algorithm"
+    elif any(k in title_low for k in (
+        "management", "workup", "approach", "protocol", "treatment", "step",
+        "التدبير", "العلاج", "خطوات", "بروتوكول",
     )):
         cand = "timeline"
     elif any(k in title_low for k in (
@@ -463,11 +492,11 @@ def _choose_slide_layout(sl: dict, idx: int, prev_layout: str) -> str:
     elif len(bullets) >= 4:
         cand = "bento"
     else:
-        cycle = ["split_visual", "bento", "timeline", "spotlight"]
+        cycle = ["split_visual", "bento", "algorithm", "timeline", "spotlight"]
         cand = cycle[(idx - 1) % len(cycle)]
 
     if cand == prev_layout:
-        alt = [x for x in ("split_visual", "bento", "timeline", "spotlight") if x != prev_layout]
+        alt = [x for x in ("split_visual", "bento", "algorithm", "timeline", "spotlight") if x != prev_layout]
         cand = alt[(idx - 1) % len(alt)]
     return cand
 
@@ -641,7 +670,13 @@ def build_topic_presentation_pptx(result: dict, fallback_question: str = "") -> 
         }
     )
 
-    cover_theme = THEMES[0]
+    design_style = str(result.get("design_style") or "notebook_editorial").strip().lower()
+    style_order = DESIGN_STYLE_ORDER.get(design_style, DESIGN_STYLE_ORDER["notebook_editorial"])
+    ordered_themes = [THEMES[i] for i in style_order]
+    detail_level = str(result.get("detail_level") or "board").strip().lower()
+    max_bullets_cap, max_bullet_chars = DETAIL_LEVEL_CAPS.get(detail_level, DETAIL_LEVEL_CAPS["board"])
+
+    cover_theme = ordered_themes[0]
     total_slides = len(slides_data) + 2
 
     # =========================================================================
@@ -731,35 +766,36 @@ def build_topic_presentation_pptx(result: dict, fallback_question: str = "") -> 
     sp.font.color.rgb = RGBColor(214, 236, 242)
     _apply_dir(sp, ar, align)
 
-    if refs_list:
-        ref_cover = cover.shapes.add_textbox(text_x, Inches(5.72), text_w, Inches(1.0))
-        rf = ref_cover.text_frame
-        rf.word_wrap = True
-        rp = rf.paragraphs[0]
-        prefix = "المراجع المعتمدة: " if ar else "Grounded in: "
-        rp.text = prefix + "  ·  ".join(refs_list[:5])
-        rp.font.size = Pt(12.5)
-        rp.font.color.rgb = MINT
-        _apply_dir(rp, ar, align)
+    # Keep cover slide clean & editorial — all verified references, editions, and page numbers appear ONLY on the final References slide.
 
     # =========================================================================
-    # 2. Content Slides — 5 Dynamic NotebookLM Editorial Layouts (NO notes!)
+    # 2. Content Slides — 6 Dynamic NotebookLM Editorial Layouts (NO notes, NO inline citations!)
     # =========================================================================
     prev_layout = ""
     for idx, sl in enumerate(slides_data, start=1):
-        theme = THEMES[(idx - 1) % len(THEMES)]
+        theme = ordered_themes[(idx - 1) % len(ordered_themes)]
         slide = presentation.slides.add_slide(blank_layout)
         sbg = slide.background.fill
         sbg.solid()
         sbg.fore_color.rgb = CANVAS_WARM
 
-        slide_title = str(sl.get("title") or f"Slide {idx}")[:140]
-        kicker = str(sl.get("kicker") or "").strip()
-        bullets = [str(b).strip() for b in (sl.get("bullets") or []) if str(b).strip()][:6]
-        takeaway = str(sl.get("takeaway") or "").strip()
-        key_stat = str(sl.get("key_stat") or "").strip()[:36]
-        key_stat_label = str(sl.get("key_stat_label") or "").strip()[:60]
-        table_data = sl.get("table") if isinstance(sl.get("table"), dict) else None
+        slide_title = _strip_inline_citations(str(sl.get("title") or f"Slide {idx}"))[:140]
+        kicker = _strip_inline_citations(str(sl.get("kicker") or "").strip())
+        bullets = [
+            _strip_inline_citations(str(b).strip())[:max_bullet_chars]
+            for b in (sl.get("bullets") or [])
+            if _strip_inline_citations(str(b).strip())
+        ][:max_bullets_cap]
+        takeaway = _strip_inline_citations(str(sl.get("takeaway") or "").strip())[:190]
+        key_stat = _strip_inline_citations(str(sl.get("key_stat") or "").strip())[:36]
+        key_stat_label = _strip_inline_citations(str(sl.get("key_stat_label") or "").strip())[:60]
+        raw_tbl = sl.get("table") if isinstance(sl.get("table"), dict) else None
+        table_data = None
+        if raw_tbl and raw_tbl.get("headers") and raw_tbl.get("rows"):
+            table_data = {
+                "headers": [_strip_inline_citations(str(h))[:60] for h in raw_tbl["headers"][:4]],
+                "rows": [[_strip_inline_citations(str(c))[:150] for c in r[:4]] for r in raw_tbl["rows"][:6]],
+            }
 
         motif_text = slide_title + " " + " ".join(bullets[:2])
         motif = _pick_visual_motif(motif_text, str(sl.get("visual_theme") or ""))
@@ -767,9 +803,69 @@ def build_topic_presentation_pptx(result: dict, fallback_question: str = "") -> 
         prev_layout = layout
 
         # -----------------------------------------------------------------
+        # LAYOUT 0: algorithm — Clinical Decision Flowchart with Arrow Connectors
+        # -----------------------------------------------------------------
+        if layout == "algorithm":
+            illus_mini = _render_medical_illustration(motif, theme["rgb_primary"], theme["rgb_accent"], theme["rgb_soft"])
+            _add_slide_header(
+                slide, theme=theme, idx=idx, total_slides=total_slides,
+                title=slide_title, kicker=kicker or ("خوارزمية علاجية" if ar else "CLINICAL ALGORITHM"),
+                ar=ar, align=align, motif_png=illus_mini,
+            )
+            steps_list = bullets[:4] or [slide_title]
+            n_steps = len(steps_list)
+            arrow_w = 0.42
+            total_w = 12.13
+            box_w = (total_w - arrow_w * (n_steps - 1)) / max(1, n_steps)
+            box_h = 3.85 if takeaway else 4.65
+            top_y = 1.82
+            for si, btxt in enumerate(steps_list):
+                col_pos = (n_steps - 1 - si) if ar else si
+                bx = 0.6 + col_pos * (box_w + arrow_w)
+                card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(bx), Inches(top_y), Inches(box_w), Inches(box_h))
+                card.fill.solid()
+                card.fill.fore_color.rgb = theme["soft"] if si == 0 else WHITE
+                card.line.color.rgb = theme["accent"] if si in (0, n_steps - 1) else BORDER
+                card.line.width = Pt(1.8 if si in (0, n_steps - 1) else 1.0)
+
+                badge = slide.shapes.add_shape(MSO_SHAPE.OVAL, Inches(bx + (box_w - 0.56) / 2), Inches(top_y + 0.2), Inches(0.56), Inches(0.56))
+                badge.fill.solid()
+                badge.fill.fore_color.rgb = theme["accent"] if si < n_steps - 1 else GREEN_DARK
+                badge.line.fill.background()
+                btf = badge.text_frame
+                btf.vertical_anchor = MSO_ANCHOR.MIDDLE
+                bp = btf.paragraphs[0]
+                bp.text = str(si + 1)
+                bp.font.size = Pt(15)
+                bp.font.bold = True
+                bp.font.color.rgb = WHITE
+                bp.alignment = PP_ALIGN.CENTER
+
+                tb = slide.shapes.add_textbox(Inches(bx + 0.16), Inches(top_y + 0.92), Inches(box_w - 0.32), Inches(box_h - 1.1))
+                tf = tb.text_frame
+                tf.word_wrap = True
+                tf.vertical_anchor = MSO_ANCHOR.TOP
+                _write_rich_bullet(
+                    tf.paragraphs[0], btxt,
+                    lead_color=theme["primary"], body_color=BODY_INK,
+                    size_pt=13.0 if n_steps >= 4 else 14.5, ar=ar, align=align,
+                )
+
+                if si < n_steps - 1:
+                    ax = (bx - arrow_w + 0.06) if ar else (bx + box_w + 0.06)
+                    arrow_shape = MSO_SHAPE.LEFT_ARROW if ar else MSO_SHAPE.RIGHT_ARROW
+                    arr = slide.shapes.add_shape(arrow_shape, Inches(ax), Inches(top_y + box_h / 2 - 0.2), Inches(arrow_w - 0.12), Inches(0.4))
+                    arr.fill.solid()
+                    arr.fill.fore_color.rgb = theme["accent"]
+                    arr.line.fill.background()
+
+            if takeaway:
+                _add_takeaway_banner(slide, takeaway, theme, ar, align)
+
+        # -----------------------------------------------------------------
         # LAYOUT A: split_visual — Stacked Editorial Insight Cards + Medical Visual & Stat Panel
         # -----------------------------------------------------------------
-        if layout == "split_visual":
+        elif layout == "split_visual":
             _add_slide_header(
                 slide, theme=theme, idx=idx, total_slides=total_slides,
                 title=slide_title, kicker=kicker, ar=ar, align=align,
