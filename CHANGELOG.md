@@ -137,3 +137,11 @@ All notable changes to MedReference AI are documented in this file.
   - Added mobile/tablet touch-friendly Admin Platform Control UI (`templates/index.html`, `static/medref.css`, `static/medref_core.js`).
 - **Clinical Accuracy Audit (2024 ADA/EASD/JBDS/AACE/DTS Joint Consensus):**
   - Corrected DKA sample deck & tests to exact 2024 guidelines (*Diabetes Care* 2024;47(8):1257–1275, PMC11272983): glucose ≥ 200 mg/dL (or known diabetes), K+ hold-insulin threshold `< 3.5 mmol/L`, bicarbonate threshold `pH < 7.0`, resolution `BHB < 0.6 mmol/L AND (venous pH ≥ 7.3 OR HCO3 ≥ 18 mmol/L)` (anion gap removed), HHS effective osmolality `> 300` / total `> 320 mOsm/kg`, and verified journal citations/pages (zero fabricated textbook page numbers).
+
+## Phase 11 — Modern Academic Medical UI, Classic/Modern Toggle & Full Rollback to `c9b89ca` (2026-12-30)
+- **Modern Academic Medical UI (`templates/index.html`, `static/medref.css`, `static/medref_core.js`):**
+  - Added zero-dependency Modern Academic Medical theme (`data-ui="modern"`, default) with refined Light & Dark (`body.dark`) palettes, RTL Arabic / LTR English layout support, polished 5-hub Home grid, enhanced clinical tables/cards, mobile/tablet touch optimization, gzip compression for low-bandwidth networks, and live Admin Announcement Banner (`#platformAnnouncementBar`).
+  - Added instant 1-click **Modern / Classic UI switcher (`#uiStyleToggle`)** persisted in `localStorage` without duplicating the app or database.
+- **Full Rollback to Original Production (`c9b89ca`):**
+  - Added `scripts/full_rollback_to_c9b89ca.sh` (safe dry-run by default) and verified on real PostgreSQL 16 that all Phase 2–11 additive migrations remain 100% backward-compatible with `c9b89ca` queries.
+- **Visual & Interactive Browser Verification:** Verified Desktop (`1280x800`) Light/Dark + Arabic RTL/English LTR, Classic/Modern toggle, and Mobile (`390x844`) zero-overflow responsiveness with `0` JS console errors.

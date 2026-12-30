@@ -87,3 +87,7 @@ Always verify the generated `.dump` and `.sha256` files and record the printed t
   export TARGET_DATABASE_URL="postgresql://..."
   bash restore_supabase_db.sh /secure/private/backups/medref_YYYYMMDD_HHMMSS.dump
   ```
+
+## Phase 11 — Full Rollback to Original Production (`c9b89ca`) Even After Deployment
+- **Script:** `scripts/full_rollback_to_c9b89ca.sh` (dry-run by default; `--execute --confirm-rollback` creates a safety tag + clean rollback branch from `c9b89ca`).
+- **Database Compatibility Verified on Real PostgreSQL 16:** Because every Phase 2–11 schema change is strictly additive (`ADD COLUMN IF NOT EXISTS` with defaults + new tables), rolling application code back to `c9b89ca` preserves 100% of users, books, chunks, chats, usage, and bank_items with zero data loss and zero SQL errors (`tests/test_phase11_ui_rollback.py`).

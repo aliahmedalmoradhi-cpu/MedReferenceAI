@@ -160,3 +160,10 @@ Per Phase 2 instructions, none of the following were modified or started:
   2. Mobile & tablet touch-friendly Admin UI (`templates/index.html`, `static/medref.css`, `static/medref_core.js`).
   3. Audited and updated DKA clinical criteria & sample PPTX to the 2024 ADA/EASD/JBDS/AACE/DTS Consensus Report with verified journal citations/pages (zero fabricated textbook page numbers).
 - **Verification:** Phase 10 + updated Phase 9 suite (`3/3` including real PostgreSQL 16 RBAC/Audit/Config/Snapshot test) + `py_compile` (10 modules) + `node --check` + `pip check` all passed (`75/75` cumulative).
+
+## Phase 11 — UI/UX Redesign, Classic Toggle & Full Rollback (Completed on `dev/phase11-ui-ux-rollback`)
+- **Checkpoint:** `checkpoint-before-phase11` @ `c20b90a`. Production `rebuild-v0-2` remains untouched at `c9b89ca`.
+- **Completed:**
+  1. Modern Academic Medical UI (`data-ui="modern"`) + 1-click Classic/Modern switcher (`#uiStyleToggle`) + live Admin Announcement Banner (`#platformAnnouncementBar`), zero heavy libraries, gzipped for weak internet.
+  2. Live visual & interactive browser testing across Desktop (`1280x800`) & Mobile (`390x844`), Arabic RTL & English LTR, Light & Dark modes (caught and fixed a Dark Mode `#home5Grid` contrast bug via `html[data-ui="modern"] body.dark` and re-verified visually!).
+  3. Safe Full Rollback script `scripts/full_rollback_to_c9b89ca.sh` + real PostgreSQL 16 backward data compatibility proof (`77/77` cumulative tests passed).

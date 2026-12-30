@@ -146,3 +146,11 @@
   - Real PostgreSQL 16 Admin RBAC (`403` for non-admins on all 5 new Admin routes), live Platform Branding/Announcements/Plan Quotas/Feature Flags, dynamic `plan_limits()` update, on-demand FTS5 `.sqlite.gz` backup snapshot, live System Health/Memory/Storage overview, and Security Audit Log recording.
   - Updated 2024 ADA/EASD/JBDS DKA Consensus PPTX sample deck (`MedReferenceAI-DKA-2024-Consensus-Sample.pptx`) verified with `0` inline citations on content slides and verified *Diabetes Care* 2024 citations on the final slide.
 - **Static & Dependency Checks:** `py_compile` (10 modules), `node --check` (`medref_core.js`, `v1_features.js`), and `pip check` all passed (`75 / 75` cumulative).
+
+## Phase 11 Test Results (`dev/phase11-ui-ux-rollback`, 2026-12-30)
+- **Phase 11 Automated Suite (`tests/test_phase11_ui_rollback.py`):** `2 / 2 passed` (`0` failed):
+  - Verified Modern UI default, Classic switcher, live announcement bar, preserved core DOM sections, gzip delivery (`16.9 KB` HTML), and `scripts/full_rollback_to_c9b89ca.sh` dry-run.
+  - Verified real PostgreSQL 16 Full Rollback backward data compatibility (`c9b89ca` queries execute cleanly on Phase 11 DB with zero data loss).
+- **Live Browser Visual & Interactive Verification (`http://127.0.0.1:8765`):**
+  - Desktop `1280x800` Light Arabic RTL + Dark English LTR (`#home5Grid` Dark Mode contrast defect caught, fixed, and visually confirmed crisp `#111d2e` dark cards) + Classic/Modern toggle + Mobile `390x844` Admin Dashboard (`0` horizontal overflow, `0` JS console errors).
+- **Cumulative Tests:** `77 / 77 passed`.

@@ -1,12 +1,13 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-ui="modern">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="csrf-token" content="{{ csrf_token() }}"><meta name="theme-color" content="#103b4a">
+<meta name="csrf-token" content="{{ csrf_token() }}"><meta name="theme-color" content="#0e2a47">
 <title>MedReference AI</title>
 <link rel="stylesheet" href="/static/medref.css?v={{ css_v }}"></head>
 <body>
-<header><div class="brand" id="brandHome" role="button" tabindex="0" title="Home"><span class="brand-mark">✚</span>MedReference AI</div><div class="head-actions"><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
+<header><div class="brand" id="brandHome" role="button" tabindex="0" title="Home"><span class="brand-mark">✚</span><span id="brandNameText">MedReference AI</span></div><div class="head-actions"><button id="uiStyleToggle" type="button" aria-label="Switch UI style" data-ar="كلاسيكي" data-en="Classic">كلاسيكي</button><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
+<div id="platformAnnouncementBar" class="announcement-bar hidden" role="status"></div>
 <main>
 <section id="auth" class="card auth-card">
 <h1 data-ar="مساعدك الطبي الموثّق" data-en="Your evidence-based medical assistant">مساعدك الطبي الموثّق</h1>

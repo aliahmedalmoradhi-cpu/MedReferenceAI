@@ -2269,3 +2269,57 @@
     };
   }
 })();
+
+
+// Phase 11: Instant Modern / Classic UI Switcher + Live Platform Branding & Announcements
+(function initPhase11UiSwitcherAndBranding() {
+  const root = document.documentElement;
+  const btn = document.getElementById("uiStyleToggle");
+  function getLang() {
+    return (root.getAttribute("lang") || "ar").toLowerCase().startsWith("en") ? "en" : "ar";
+  }
+  function applyUiStyle(style) {
+    const mode = style === "classic" ? "classic" : "modern";
+    root.setAttribute("data-ui", mode);
+    try { localStorage.setItem("medref_ui_style", mode); } catch (_e) {}
+    if (btn) {
+      const en = getLang() === "en";
+      btn.textContent = mode === "modern" ? (en ? "Classic UI" : "كلاسيكي") : (en ? "Modern UI" : "حديث");
+      btn.setAttribute("aria-pressed", mode === "classic" ? "true" : "false");
+    }
+  }
+  let saved = "modern";
+  try { saved = localStorage.getItem("medref_ui_style") || "modern"; } catch (_e) {}
+  applyUiStyle(saved);
+  if (btn) {
+    btn.addEventListener("click", () => {
+      const next = root.getAttribute("data-ui") === "classic" ? "modern" : "classic";
+      applyUiStyle(next);
+    });
+  }
+  const langBtn = document.getElementById("language");
+  if (langBtn) {
+    langBtn.addEventListener("click", () => setTimeout(() => applyUiStyle(root.getAttribute("data-ui") || "modern"), 30));
+  }
+  // Load public branding & active announcement banner (lightweight, non-blocking)
+  fetch("/api/platform/config", { credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cfg) => {
+      if (!cfg || !cfg.branding) return;
+      const b = cfg.branding;
+      const nameEl = document.getElementById("brandNameText");
+      if (nameEl && b.platform_name) {
+        nameEl.textContent = b.platform_name;
+        document.title = b.platform_name;
+      }
+      const bar = document.getElementById("platformAnnouncementBar");
+      if (bar && b.announcement_active) {
+        const txt = getLang() === "en" ? (b.announcement_en || b.announcement_ar) : (b.announcement_ar || b.announcement_en);
+        if (txt) {
+          bar.textContent = txt;
+          bar.classList.remove("hidden");
+        }
+      }
+    })
+    .catch(() => {});
+})();
