@@ -104,3 +104,14 @@ All notable changes to MedReference AI are documented in this file.
   - Added `POST/DELETE /api/books/<id>/favorite`, `GET /api/books/<id>/chapters`, `GET /api/books/<id>/passage?page=N`, and `?q=&content_kind=&specialty=&favorites=1` filtering on `GET /api/books` + Library UI filter bar and favorite star toggle.
 - **Compressed Persistent External FTS5 Snapshot (`clinical_fts_engine.py`, `app.py`):**
   - Added `save_compressed_snapshot()`, `restore_compressed_snapshot()`, and `ensure_hydrated()` storing a gzip-compressed `.sqlite.gz` snapshot in `$0` `StorageBackend` / snapshot path so indexing survives container restarts even with `EXTERNAL_FTS_ONLY=1` (`0` rows in Supabase `chunks`).
+
+## Phase 8 — Board Question Banks Engine (Arab Board / Yemen Board / MRCP · $0 Zero-Auto-AI) (2026-12-30)
+- **Multi-Format QBank Importer & Engine (`qbank_engine.py`, `Dockerfile`):**
+  - Supports native batched import of `PDF`, `JSON`, `JSONL`, `JSONL.GZ`, `SQLite`, `DB`, `CSV`, and `ZIP` question banks with strict deduplication (`fingerprint`), original source preservation, security/integrity checks (`PRAGMA quick_check`, zip-bomb/traversal/executable blocking), and compressed `.jsonl.gz` external archive storage (`save_compressed_qbank_archive`).
+  - Classifies questions by Board (`arab_board`, `yemen_board`, `mrcp`, `bank`), Specialty, Chapter, Year, and Source (`bank_items` migration + `GET /api/qbank/filters` & `GET /api/qbank/questions`).
+- **Study Mode & Timed Exam Mode (`qbank_engine.py`, `app.py`, `templates/index.html`):**
+  - Added `qbank_user_state` and `qbank_exam_sessions` tables (user progress persisted in Supabase, strictly isolated per user).
+  - Study Mode (`POST /api/qbank/answer`) and Exam Mode (`POST /api/qbank/exam/{start,answer,submit}`) with countdown timer, answer locking (`409` on locked edits), English explanations, Remember Box, and per-distractor `wrong_reasons` using **0 automatic AI calls**.
+- **Zero-AI Reference Verification, Flag/Favorites, Similar Questions, SM-2 & Admin Correction:**
+  - `POST /api/qbank/questions/<id>/verify` cross-checks against indexed references & 4 clinical encyclopedias via FTS5, explicitly flagging unconfirmed answers (`unverified`) without fabricating explanations.
+  - Added Flag & Favorite (`POST /api/qbank/questions/<id>/mark`), Similar Questions (`GET /api/qbank/questions/<id>/similar`), Mistakes Review, SM-2 Spaced Repetition (`sm2_update`), Performance Stats (`GET /api/qbank/stats`), and Admin-only import & editing (`POST /api/admin/qbank/import`, `PATCH /api/admin/qbank/questions/<id>`).

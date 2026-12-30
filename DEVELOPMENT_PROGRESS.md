@@ -134,3 +134,13 @@ Per Phase 2 instructions, none of the following were modified or started:
   4. Library search/filtering (`q`, `content_kind`, `specialty`, `favorites`), per-user isolated Favorites, Chapter Outline API (`/api/books/<id>/chapters`), and Source Viewer API (`/api/books/<id>/passage`) without auto-saving summaries, slides, or page images.
   5. Compressed `.sqlite.gz` External FTS5 snapshot persistence guaranteeing restart survival even when `EXTERNAL_FTS_ONLY=1` (`0` rows in Supabase `chunks`).
 - **Verification:** `70/70` pytest passed, `py_compile` (8 modules), `node --check`, and `pip check` all clean.
+
+## Phase 8 — Board Question Banks Engine (Completed on `dev/phase8-board-qbanks`)
+- **Checkpoint:** `checkpoint-before-phase8` @ `b43ad81`. Production `rebuild-v0-2` remains untouched at `c9b89ca`.
+- **Completed:**
+  1. Native multi-format QBank import (`PDF`, `JSON`, `JSONL`, `JSONL.GZ`, `SQLite`, `DB`, `CSV`, `ZIP`) with batched incremental insertion, SHA-256 deduplication, original source preservation, and compressed `.jsonl.gz` external archiving.
+  2. Full classification by Board, Specialty, Chapter, Year, and Source (`GET /api/qbank/filters`, `GET /api/qbank/questions`).
+  3. Study Mode & Timed Exam Mode with answer locking (`409`), English explanations, Remember Box, and distractor wrong-reasons — **0 automatic AI calls**.
+  4. Zero-AI reference verification (`POST /api/qbank/questions/<id>/verify`) marking unconfirmed answers clearly without fabricating explanations.
+  5. Per-user isolated Flag, Favorites, Mistakes Review, Similar Questions, SM-2 Spaced Repetition, Performance Stats (`GET /api/qbank/stats`), and Admin-only question correction (`PATCH /api/admin/qbank/questions/<id>`).
+- **Verification:** Phase 8 suite (`2/2` including real PostgreSQL 16 end-to-end test with AI calls hard-blocked) + DOM/bank regression (`2/2`) + `py_compile` (9 modules) + `node --check` + `pip check` all passed (`72/72` total across project).

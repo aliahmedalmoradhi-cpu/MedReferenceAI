@@ -67,6 +67,7 @@ from medref_ai_engine import (
     verify_claim_citations_and_pages,
 )
 from pptx_builder import build_topic_presentation_pptx
+from qbank_engine import register_qbank_routes
 from storage_backend import StorageBackend, StorageError
 
 """Bounded, book-scoped retrieval. No provider or browser dependencies."""
@@ -644,8 +645,48 @@ def initialize_database():
           ADD COLUMN IF NOT EXISTS review boolean,
           ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT 'bank',
           ADD COLUMN IF NOT EXISTS exam_year int,
-          ADD COLUMN IF NOT EXISTS system_name text NOT NULL DEFAULT '';
+          ADD COLUMN IF NOT EXISTS system_name text NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS chapter text NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS source_ref text NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS remember_box text NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS wrong_reasons jsonb NOT NULL DEFAULT '{}'::jsonb,
+          ADD COLUMN IF NOT EXISTS verification_status text NOT NULL DEFAULT 'unverified',
+          ADD COLUMN IF NOT EXISTS verified_citation text NOT NULL DEFAULT '';
           CREATE INDEX IF NOT EXISTS bank_items_cat_year_sys ON bank_items(category, exam_year, system_name);
+          CREATE INDEX IF NOT EXISTS bank_items_classify_idx ON bank_items(category, subject, chapter, exam_year, source_ref);
+          CREATE TABLE IF NOT EXISTS qbank_user_state(
+            user_id bigint REFERENCES users(id) ON DELETE CASCADE,
+            question_id bigint REFERENCES bank_items(id) ON DELETE CASCADE,
+            flagged int NOT NULL DEFAULT 0,
+            favorite int NOT NULL DEFAULT 0,
+            attempts int NOT NULL DEFAULT 0,
+            correct_count int NOT NULL DEFAULT 0,
+            wrong_count int NOT NULL DEFAULT 0,
+            last_choice int,
+            last_correct int,
+            locked int NOT NULL DEFAULT 0,
+            ease_factor double precision NOT NULL DEFAULT 2.5,
+            interval_days int NOT NULL DEFAULT 1,
+            repetitions int NOT NULL DEFAULT 0,
+            next_review_at bigint NOT NULL DEFAULT 0,
+            updated_at bigint NOT NULL DEFAULT 0,
+            PRIMARY KEY(user_id, question_id));
+          CREATE INDEX IF NOT EXISTS qbank_user_due_idx ON qbank_user_state(user_id, next_review_at, wrong_count);
+          CREATE TABLE IF NOT EXISTS qbank_exam_sessions(
+            id bigserial PRIMARY KEY,
+            user_id bigint REFERENCES users(id) ON DELETE CASCADE,
+            title text NOT NULL DEFAULT 'Board Exam',
+            mode text NOT NULL DEFAULT 'exam',
+            question_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+            answers_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+            locked_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+            duration_sec int NOT NULL DEFAULT 1800,
+            started_at bigint NOT NULL DEFAULT 0,
+            submitted_at bigint NOT NULL DEFAULT 0,
+            score_pct double precision NOT NULL DEFAULT 0,
+            correct_n int NOT NULL DEFAULT 0,
+            total_n int NOT NULL DEFAULT 0);
+          CREATE INDEX IF NOT EXISTS qbank_exam_user_idx ON qbank_exam_sessions(user_id, id DESC);
           CREATE TABLE IF NOT EXISTS question_feedback(
             id bigserial PRIMARY KEY,
             question_id bigint REFERENCES bank_items(id) ON DELETE CASCADE,
@@ -4389,6 +4430,18 @@ register_v1_features(
     bank_norm_fn=bank_norm,
     parse_page_fn=parse_page,
     AIServiceError=AIServiceError,
+)
+
+register_qbank_routes(
+    app,
+    db_fn=lambda: db(),
+    require_auth=require_auth,
+    is_admin_fn=is_admin,
+    get_json_object_fn=get_json_object,
+    storage=storage,
+    external_fts=lambda: external_fts,
+    clinical_db=clinical_db,
+    list_accessible_books_fn=list_accessible_books,
 )
 
 

@@ -144,14 +144,30 @@
 <div id="smartImportStatus" aria-live="polite" style="margin-top:10px"></div>
 </div>
 <div id="readyPanel" class="hidden">
-<h2 data-ar="استيراد بنك جاهز · V2" data-en="Import prepared bank"></h2>
-<p data-ar="اختر ملف JSON الذي جهزناه هنا. تُحفظ الأسئلة وصفحاتها المرفقة وتظهر للمستخدمين المسجلين. لن يُستدعى محرك الذكاء الاصطناعي." data-en="Select a prepared JSON file. Questions are shared with signed-in users. No AI call."></p>
-<input type="file" id="readyFile" accept=".json,application/json" aria-label="JSON">
+<h2 data-ar="استيراد بنك أسئلة متعدد الصيغ · PDF / JSON / SQLite" data-en="Import Board QBank · PDF / JSON / SQLite"></h2>
+<p data-ar="اختر ملف بنك أسئلة (PDF, JSON, JSONL, JSONL.GZ, SQLite/DB, CSV, ZIP). يُستورد تدريجياً مع منع التكرار وحفظ المصادر دون استدعاء الذكاء الاصطناعي." data-en="Select a QBank file (PDF, JSON, JSONL, JSONL.GZ, SQLite/DB, CSV, ZIP). Incremental deduplicated import with zero AI calls."></p>
+<input type="file" id="readyFile" accept=".json,.jsonl,.gz,.pdf,.sqlite,.db,.csv,.zip,application/json,application/pdf" aria-label="QBank File">
 <div id="readySummary" aria-live="polite"></div>
 <button id="confirmBank" class="hidden" data-ar="تأكيد الاستيراد" data-en="Confirm import"></button>
 <button id="openBank" class="secondary hidden" data-ar="ابدأ التدريب" data-en="Practice now"></button>
 </div>
 <div id="practice">
+<div id="qbankModeBar" class="row" style="margin-bottom:8px;gap:6px;flex-wrap:wrap">
+<select id="qbankBoardFilter" aria-label="Board" style="min-width:120px">
+<option value="" data-ar="كل البوردات" data-en="All Boards">كل البوردات</option>
+<option value="arab_board" data-ar="البورد العربي" data-en="Arab Board">البورد العربي</option>
+<option value="yemen_board" data-ar="البورد اليمني" data-en="Yemen Board">البورد اليمني</option>
+<option value="mrcp" data-ar="MRCP" data-en="MRCP">MRCP</option>
+</select>
+<select id="qbankModeSelect" aria-label="Mode" style="min-width:120px">
+<option value="study" data-ar="وضع المذاكرة (Study)" data-en="Study Mode">وضع المذاكرة (Study)</option>
+<option value="exam" data-ar="وضع الامتحان (Exam + مؤقت)" data-en="Exam Mode (Timed)">وضع الامتحان (Exam + مؤقت)</option>
+</select>
+<button type="button" id="qbankFilterMistakes" class="secondary" data-ar="أخطائي" data-en="Mistakes">أخطائي</button>
+<button type="button" id="qbankFilterDue" class="secondary" data-ar="مراجعة متباعدة" data-en="Due Review">مراجعة متباعدة</button>
+<button type="button" id="qbankFilterFlagged" class="secondary" data-ar="المعلّمة ⚑" data-en="Flagged ⚑">المعلّمة ⚑</button>
+<button type="button" id="qbankFilterFavs" class="secondary" data-ar="المفضلة ★" data-en="Favorites ★">المفضلة ★</button>
+</div>
 <div id="boardBrowseControls" class="hidden">
 <div class="sub-tabs">
 <button type="button" id="examByYear" data-ar="تصفح حسب السنوات" data-en="Browse by Year">تصفح حسب السنوات</button>

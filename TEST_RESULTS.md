@@ -127,3 +127,9 @@
   - `tests/test_phase7_library_formats.py`: `3 / 3 passed` (all 19 native formats + auto-classification + JSON MCQ preservation + OCR-only-when-needed; security rejection of XXE, ZIP path traversal, ZIP executables, and corrupt SQLite; real PostgreSQL 16 `EXTERNAL_FTS_ONLY=1` restart persistence via compressed `.sqlite.gz` snapshot + `0` Supabase `chunks` rows + Library filters/favorites/chapters/source viewer & strict privacy isolation + `409` duplicate prevention).
   - Prior suites (`P0`, `P1`, `Phase 4`, `Phase 5`, `Phase 6`, integration, v1 mega features): `67 / 67 passed`.
 - **Static & Dependency Checks:** `py_compile` (8 modules), `node --check` (`medref_core.js`, `v1_features.js`), and `pip check` all passed with zero errors.
+
+## Phase 8 Test Results (`dev/phase8-board-qbanks`, 2026-12-30)
+- **Phase 8 QBank Suite (`tests/test_phase8_board_qbanks.py`):** `2 / 2 passed` (`0` failed, **0 AI calls** verified by hard fail-guard):
+  - Multi-format native parsers (`PDF`, `JSON`, `JSONL.GZ`, `SQLite`, `CSV`, `ZIP`) + SM-2 Spaced Repetition math.
+  - Real PostgreSQL 16 end-to-end workflow: Admin multi-format import + compressed `.jsonl.gz` archive + duplicate skipping, Board/Specialty/Chapter/Year/Source filtering, Study Mode & Timed Exam Mode with answer locking (`409`), English explanation + Remember Box + distractor wrong-reasons, Zero-AI Reference Verification (`verified_by_reference` vs `unverified`), Flag/Favorites/Mistakes/Similar/Stats with per-user isolation, and Admin question correction.
+- **Regression & Static Checks:** DOM/bank regression (`2/2`), `py_compile` (9 modules), `node --check` (`medref_core.js`, `v1_features.js`), and `pip check` all passed cleanly (`72 / 72` cumulative).
