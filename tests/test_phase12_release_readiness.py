@@ -268,3 +268,75 @@ def test_p12_large_qbank_multi_format_external_fts_restart_and_rbac(tmp_path, mo
         conn.execute("DELETE FROM bank_items WHERE stem LIKE 'Arab Board Q%%'")
         conn.execute("DELETE FROM books WHERE title = 'ADA 2024 DKA Reference Pack'")
         conn.execute("DELETE FROM users WHERE email IN ('admin.p12@medref.test', 'doc.p12@medref.test')")
+
+
+def test_p12_board_parts_summary_and_arab_board_migration(monkeypatch):
+    """Verify Arab/Yemeni Board Part 1 & Part 2 split, /api/exams/summary, and auto-migration of Arab Board bank -> Part 2 by year."""
+    monkeypatch.setenv("DB_SSLMODE", "disable")
+    monkeypatch.setenv("DATABASE_URL", PG_TEST_URL)
+    monkeypatch.setattr(medref, "DB_URI", PG_TEST_URL)
+    monkeypatch.setenv("ADMIN_EMAIL", "admin.parts@medref.test")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminParts!123")
+    medref.close_db_pool()
+    medref.initialize_database()
+
+    # Seed an Arab Board bank inside category='bank' and reset migration flag to test real migration
+    with psycopg.connect(PG_TEST_URL, row_factory=dict_row, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM app_settings WHERE key='migrated_arab_board_bank_p2_v1'")
+        conn.execute("DELETE FROM bank_items WHERE bank IN ('البورد العربي 2024', 'Yemen P1 2025', 'UWorld Internal')")
+        conn.execute("DELETE FROM users WHERE email='admin.parts@medref.test'")
+        conn.execute(
+            "INSERT INTO users(email, password, admin, paid, role) VALUES(%s,%s,1,1,'admin')",
+            ("admin.parts@medref.test", generate_password_hash("AdminParts!123")),
+        )
+        conn.execute(
+            "INSERT INTO bank_items(bank,page,stem,choices,correct,note,norm,fingerprint,category,exam_part,exam_year,system_name) "
+            "VALUES('البورد العربي 2024',1,'Arab Board 2024 DKA question','[\"A\",\"B\"]'::jsonb,0,'Note','norm1','fp_ab_2024','bank','',NULL,'Endocrinology')"
+        )
+        conn.execute(
+            "INSERT INTO bank_items(bank,page,stem,choices,correct,note,norm,fingerprint,category,exam_part,exam_year,system_name) "
+            "VALUES('Yemen P1 2025',1,'Yemeni Part 1 Physiology','[\"A\",\"B\"]'::jsonb,1,'Note','norm2','fp_yp1_2025','yemeni_board','part1',2025,'Cardiology')"
+        )
+        conn.execute(
+            "INSERT INTO bank_items(bank,page,stem,choices,correct,note,norm,fingerprint,category,exam_part,exam_year,system_name) "
+            "VALUES('UWorld Internal',1,'UWorld Cardiology Q','[\"A\",\"B\"]'::jsonb,0,'Note','norm3','fp_uw_1','bank','',NULL,'Cardiology')"
+        )
+
+    # Trigger startup migration
+    medref.initialize_database()
+
+    # Login as admin
+    c = medref.app.test_client()
+    html = c.get("/").get_data(as_text=True)
+    # Verify Step-by-Step UI containers exist in rendered HTML
+    for elem_id in ("qbankStepRoot", "qbankStepParts", "qbankStepBoardDetail", "qbankStepBanksGrid", "qbBtnPart1", "qbBtnPart2"):
+        assert f'id="{elem_id}"' in html, f"Missing {elem_id} in index.html"
+    m = re.search(r'name="csrf-token"\s+content="([^"]+)"', html)
+    csrf = m.group(1)
+    assert c.post(
+        "/api/auth",
+        json={"action": "login", "email": "admin.parts@medref.test", "password": "AdminParts!123"},
+        headers={"X-CSRFToken": csrf},
+    ).status_code == 200
+
+    # Verify /api/exams/summary reflects migrated Arab Board Part 2 (2024), Yemeni Part 1, and UWorld in Question Banks
+    r_sum = c.get("/api/exams/summary")
+    assert r_sum.status_code == 200
+    s = r_sum.get_json()
+    assert s["arab_board"]["part2"] >= 1
+    assert s["yemeni_board"]["part1"] >= 1
+    assert any(b["bank"] == "UWorld Internal" for b in s["bank"]["banks"])
+    assert not any(b["bank"] == "البورد العربي 2024" for b in s["bank"]["banks"])
+
+    # Verify Arab Board Part 2 catalog lists year 2024 automatically extracted
+    r_cat = c.get("/api/exams/catalog?category=arab_board&part=part2")
+    assert r_cat.status_code == 200
+    cat = r_cat.get_json()
+    assert any(y["year"] == 2024 for y in cat["years"])
+
+    # Cleanup
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM bank_items WHERE bank IN ('البورد العربي 2024', 'Yemen P1 2025', 'UWorld Internal')")
+        conn.execute("DELETE FROM users WHERE email='admin.parts@medref.test'")

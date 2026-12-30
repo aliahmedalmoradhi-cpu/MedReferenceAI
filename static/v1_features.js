@@ -952,91 +952,310 @@
   }
 
   // =========================================================================
-  // 8. Redesigned 3-Tab Exams (Arab Board / Yemeni Board / Banks) + Smart Import + Feedback
+  // 8. Step-by-Step Boards (Arab/Yemeni Part 1 & Part 2) & Question Banks UI
   // =========================================================================
   let examCategory = "arab_board";
+  let examPart = "part2"; // "part1" | "part2"
   let examViewMode = "year"; // "year" | "system"
+  let qbankSummaryCache = null;
+  let practiceBackTarget = "root"; // "detail" | "banksGrid" | "root"
   let currentFeedbackQ = null;
 
-  async function loadExamCategory(cat) {
-    examCategory = cat || examCategory;
-    for (const [id, c] of [["examCatArab", "arab_board"], ["examCatYemeni", "yemeni_board"], ["examCatBanks", "bank"]]) {
-      $(id)?.classList.toggle("secondary", c !== examCategory);
-    }
-    const isBoard = examCategory !== "bank";
-    $("boardBrowseControls").classList.toggle("hidden", !isBoard);
-    $("bankBrowseControls").classList.toggle("hidden", isBoard);
-    $("quiz").replaceChildren();
+  const QB_PAGES = [
+    "qbankStepRoot",
+    "qbankStepParts",
+    "qbankStepBoardDetail",
+    "qbankStepBanksGrid",
+    "practice",
+    "matching",
+    "smartExamImportPanel",
+    "adminMoveBankPanel",
+    "readyPanel",
+    "importing",
+  ];
 
-    if (!isBoard) {
-      await A().loadBanks();
-      return;
+  function showQBankPage(activeId) {
+    for (const id of QB_PAGES) {
+      $(id)?.classList.toggle("hidden", id !== activeId);
     }
-    A().tab("practice");
-    const catData = await A().api("/api/exams/catalog?category=" + encodeURIComponent(examCategory));
-    const chips = $("examFilterChips");
-    chips.replaceChildren();
-    const list = examViewMode === "year" ? (catData.years || []) : (catData.systems || []);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function _isAdminUser() {
+    return Boolean(A().getState?.()?.user?.admin);
+  }
+
+  function _boardLabel(cat) {
+    if (cat === "arab_board") return tr("البورد العربي", "Arab Board");
+    if (cat === "yemeni_board") return tr("البورد اليمني", "Yemeni Board");
+    return tr("بنوك الأسئلة", "Question Banks");
+  }
+
+  function _partLabel(part) {
+    return part === "part1" ? tr("Part 1 — الجزء الأول", "Part 1") : tr("Part 2 — الجزء الثاني", "Part 2");
+  }
+
+  function _qLabel(n) {
+    return tr(`${n} سؤال`, `${n} Qs`);
+  }
+
+  async function refreshQBankSummary() {
+    qbankSummaryCache = await A().api("/api/exams/summary");
+    const ab = qbankSummaryCache.arab_board || { total: 0, part1: 0, part2: 0 };
+    const yb = qbankSummaryCache.yemeni_board || { total: 0, part1: 0, part2: 0 };
+    const bk = qbankSummaryCache.bank || { total: 0, banks_count: 0, banks: [] };
+    if ($("qbCountArab")) $("qbCountArab").textContent = _qLabel(ab.total);
+    if ($("qbCountYemeni")) $("qbCountYemeni").textContent = _qLabel(yb.total);
+    if ($("qbCountBanks")) {
+      $("qbCountBanks").textContent = tr(
+        `${bk.banks_count} بنك · ${bk.total} سؤال`,
+        `${bk.banks_count} banks · ${bk.total} Qs`,
+      );
+    }
+    return qbankSummaryCache;
+  }
+
+  async function openQBankRoot() {
+    showQBankPage("qbankStepRoot");
+    try {
+      await refreshQBankSummary();
+    } catch (_) {}
+  }
+
+  async function openBoardParts(cat) {
+    examCategory = cat;
+    const sum = qbankSummaryCache || (await refreshQBankSummary());
+    const info = sum[cat] || { total: 0, part1: 0, part2: 0 };
+    if ($("qbPartsTitle")) $("qbPartsTitle").textContent = _boardLabel(cat);
+    if ($("qbCountPart1")) $("qbCountPart1").textContent = _qLabel(info.part1 || 0);
+    if ($("qbCountPart2")) $("qbCountPart2").textContent = _qLabel(info.part2 || 0);
+    showQBankPage("qbankStepParts");
+  }
+
+  async function openPracticeForQuestions(title, ids, backTarget) {
+    practiceBackTarget = backTarget || "root";
+    if ($("qbPracticeTitle")) $("qbPracticeTitle").textContent = title;
+    showQBankPage("practice");
+    $("quiz").replaceChildren();
+    A().setQids(ids);
+    if (!ids.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = tr("لا توجد أسئلة مطابقة في هذا القسم.", "No matching questions in this section.");
+      $("quiz").append(empty);
+    } else {
+      await A().quizAt(0);
+    }
+  }
+
+  async function openBoardPartDetail(cat, part, preferredMode) {
+    examCategory = cat || examCategory;
+    examPart = part || examPart;
+    if (preferredMode) examViewMode = preferredMode;
+    if ($("qbDetailTitle")) {
+      $("qbDetailTitle").textContent = `${_boardLabel(examCategory)} · ${_partLabel(examPart)}`;
+    }
+    if ($("qbDetailAdminImport")) {
+      $("qbDetailAdminImport").classList.toggle("hidden", !_isAdminUser());
+    }
+    showQBankPage("qbankStepBoardDetail");
+
+    const catData = await A().api(
+      `/api/exams/catalog?category=${encodeURIComponent(examCategory)}&part=${encodeURIComponent(examPart)}`,
+    );
+    const years = catData.years || [];
+    const systems = catData.systems || [];
+    if (!preferredMode && examViewMode === "year" && !years.length && systems.length) {
+      examViewMode = "system";
+    }
+    $("examByYear")?.classList.toggle("secondary", examViewMode !== "year");
+    $("examBySystem")?.classList.toggle("secondary", examViewMode !== "system");
+
+    const grid = $("examFilterChips");
+    grid.replaceChildren();
+    const list = examViewMode === "year" ? years : systems;
     if (!list.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
+      empty.style.gridColumn = "1 / -1";
       empty.textContent = tr(
-        "لا توجد أسئلة مرفوعة في هذا القسم بعد. يمكن للمشرف رفع الأسئلة من زر «رفع أسئلة / نماذج».",
-        "No questions uploaded in this board yet. Admins can upload from Smart Import.",
+        "لا توجد أسئلة في هذا الجزء بعد. يمكن للمشرف رفع الأسئلة أو نقل بنك إليه.",
+        "No questions in this part yet. Admins can upload or move a bank here.",
       );
-      chips.append(empty);
+      grid.append(empty);
       return;
     }
-    const loadFiltered = async (chipBtn, params) => {
-      chips.querySelectorAll(".exam-chip").forEach((b) => b.classList.remove("active"));
-      chipBtn.classList.add("active");
-      const ids = await A().api("/api/exams/questions?" + new URLSearchParams({ category: examCategory, ...params }));
-      A().setQids(ids);
-      if (!ids.length) {
-        $("quiz").textContent = tr("لا توجد أسئلة مطابقة.", "No matching questions.");
-      } else {
-        await A().quizAt(0);
-      }
-    };
-    list.forEach((entry, idx) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "exam-chip";
+
+    list.forEach((entry) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "qb-item-card";
       const val = examViewMode === "year" ? String(entry.year) : entry.system;
-      b.textContent = `${val} (${entry.total})`;
-      b.onclick = A().run(() => loadFiltered(b, examViewMode === "year" ? { year: val } : { system: val }));
-      chips.append(b);
-      if (idx === 0) b.click();
+      const titleEl = document.createElement("strong");
+      titleEl.textContent = examViewMode === "year" ? tr(`سنة ${val}`, `Year ${val}`) : val;
+      const pill = document.createElement("span");
+      pill.className = "qb-count-pill";
+      pill.textContent = _qLabel(entry.total);
+      card.append(titleEl, pill);
+      card.onclick = A().run(async () => {
+        const params = { category: examCategory, part: examPart };
+        if (examViewMode === "year") params.year = val;
+        else params.system = val;
+        const ids = await A().api("/api/exams/questions?" + new URLSearchParams(params));
+        const label = `${_boardLabel(examCategory)} · ${examPart === "part1" ? "Part 1" : "Part 2"} · ${val}`;
+        await openPracticeForQuestions(label, ids, "detail");
+      });
+      grid.append(card);
     });
   }
 
+  async function openQuestionBanksGrid() {
+    examCategory = "bank";
+    const sum = await refreshQBankSummary();
+    const banks = (sum.bank && sum.bank.banks) || [];
+    const grid = $("qbankBanksCards");
+    grid.replaceChildren();
+
+    banks.forEach((entry) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "qb-item-card";
+      const icon = document.createElement("span");
+      icon.style.fontSize = "22px";
+      icon.textContent = "📘";
+      const titleEl = document.createElement("strong");
+      titleEl.textContent = entry.bank;
+      const pill = document.createElement("span");
+      pill.className = "qb-count-pill";
+      pill.textContent = _qLabel(entry.total);
+      card.append(icon, titleEl, pill);
+      card.onclick = A().run(async () => {
+        const ids = await A().api(
+          "/api/exams/questions?" + new URLSearchParams({ category: "bank", bank: entry.bank }),
+        );
+        await openPracticeForQuestions(entry.bank, ids, "banksGrid");
+      });
+      grid.append(card);
+    });
+
+    if (!banks.length && !_isAdminUser()) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.style.gridColumn = "1 / -1";
+      empty.textContent = tr("لا توجد بنوك أسئلة مضافة حالياً.", "No question banks available yet.");
+      grid.append(empty);
+    }
+
+    // Admin-only "+ Add Bank" card
+    if (_isAdminUser()) {
+      const addCard = document.createElement("button");
+      addCard.type = "button";
+      addCard.id = "qbankAddBankCard";
+      addCard.className = "qb-item-card qb-add-bank-card";
+      const plus = document.createElement("span");
+      plus.style.fontSize = "28px";
+      plus.textContent = "＋";
+      const lbl = document.createElement("strong");
+      lbl.textContent = tr("أضف بنك", "Add Bank");
+      const sub = document.createElement("small");
+      sub.className = "muted";
+      sub.textContent = tr("للأدمن فقط · رفع بنك جديد", "Admin only · Upload new bank");
+      addCard.append(plus, lbl, sub);
+      addCard.onclick = () => {
+        if ($("impCategory")) $("impCategory").value = "bank";
+        if ($("impPart")) $("impPart").value = "";
+        showQBankPage("smartExamImportPanel");
+      };
+      grid.append(addCard);
+    }
+
+    showQBankPage("qbankStepBanksGrid");
+  }
+
+  async function loadExamCategory(cat) {
+    if (!cat || cat === "root") return openQBankRoot();
+    if (cat === "bank") return openQuestionBanksGrid();
+    return openBoardParts(cat);
+  }
+
   function initExamsAndFeedback() {
+    // Root 3 main cards
+    if ($("qbankCardArab")) $("qbankCardArab").onclick = A().run(() => openBoardParts("arab_board"));
+    if ($("qbankCardYemeni")) $("qbankCardYemeni").onclick = A().run(() => openBoardParts("yemeni_board"));
+    if ($("qbankCardBanks")) $("qbankCardBanks").onclick = A().run(() => openQuestionBanksGrid());
+
+    // Board Part 1 / Part 2 cards
+    if ($("qbBtnPart1")) $("qbBtnPart1").onclick = A().run(() => openBoardPartDetail(examCategory, "part1", "year"));
+    if ($("qbBtnPart2")) $("qbBtnPart2").onclick = A().run(() => openBoardPartDetail(examCategory, "part2", "year"));
+
+    // Back buttons
+    if ($("qbBackFromParts")) $("qbBackFromParts").onclick = A().run(() => openQBankRoot());
+    if ($("qbBackFromBanks")) $("qbBackFromBanks").onclick = A().run(() => openQBankRoot());
+    if ($("qbBackFromDetail")) $("qbBackFromDetail").onclick = A().run(() => openBoardParts(examCategory));
+    if ($("qbBackFromPractice")) {
+      $("qbBackFromPractice").onclick = A().run(async () => {
+        if (practiceBackTarget === "detail") await openBoardPartDetail(examCategory, examPart);
+        else if (practiceBackTarget === "banksGrid") await openQuestionBanksGrid();
+        else await openQBankRoot();
+      });
+    }
+    document.querySelectorAll('[data-qb-home="1"]').forEach((btn) => {
+      btn.onclick = A().run(() => openQBankRoot());
+    });
+
+    // Detail Admin quick upload
+    if ($("qbDetailAdminImport")) {
+      $("qbDetailAdminImport").onclick = () => {
+        if ($("impCategory")) $("impCategory").value = examCategory;
+        if ($("impPart")) $("impPart").value = examPart;
+        showQBankPage("smartExamImportPanel");
+      };
+    }
+
+    // Legacy tab buttons (kept functional)
     for (const [id, c] of [["examCatArab", "arab_board"], ["examCatYemeni", "yemeni_board"], ["examCatBanks", "bank"]]) {
       const el = $(id);
       if (el) el.onclick = A().run(() => loadExamCategory(c));
     }
     if ($("examByYear")) {
-      $("examByYear").onclick = A().run(async () => {
-        examViewMode = "year";
-        $("examByYear").classList.remove("secondary");
-        $("examBySystem").classList.add("secondary");
-        await loadExamCategory(examCategory);
-      });
+      $("examByYear").onclick = A().run(() => openBoardPartDetail(examCategory, examPart, "year"));
     }
     if ($("examBySystem")) {
-      $("examBySystem").onclick = A().run(async () => {
-        examViewMode = "system";
-        $("examBySystem").classList.remove("secondary");
-        $("examByYear").classList.add("secondary");
-        await loadExamCategory(examCategory);
-      });
+      $("examBySystem").onclick = A().run(() => openBoardPartDetail(examCategory, examPart, "system"));
+    }
+    if ($("matchTab")) {
+      $("matchTab").onclick = () => showQBankPage("matching");
     }
     if ($("smartImportTab")) {
       $("smartImportTab").onclick = () => {
-        A().tab("smartExamImportPanel");
+        showQBankPage("smartExamImportPanel");
         if ($("impCategory")) $("impCategory").value = examCategory;
+        if ($("impPart")) $("impPart").value = examCategory === "bank" ? "" : examPart;
       };
     }
+    if ($("moveBankTab")) {
+      $("moveBankTab").onclick = A().run(async () => {
+        showQBankPage("adminMoveBankPanel");
+        const banks = await A().api("/api/banks");
+        const sel = $("moveBankSelect");
+        if (sel) {
+          sel.replaceChildren();
+          (banks || []).forEach((b) => {
+            const opt = document.createElement("option");
+            opt.value = b.bank;
+            opt.textContent = `${b.bank} (${b.total})`;
+            sel.append(opt);
+          });
+        }
+      });
+    }
+    if ($("readyTab")) {
+      $("readyTab").onclick = () => showQBankPage("readyPanel");
+    }
+    if ($("importTab")) {
+      $("importTab").onclick = () => showQBankPage("importing");
+    }
+
     if ($("smartExamImportForm")) {
       $("smartExamImportForm").onsubmit = A().run(async () => {
         const files = Array.from($("impFiles").files || []);
@@ -1047,6 +1266,7 @@
         try {
           const fd = new FormData();
           fd.append("category", $("impCategory").value);
+          fd.append("exam_part", $("impPart") ? $("impPart").value : "");
           fd.append("exam_year", $("impYear").value.trim());
           fd.append("system_name", $("impSystem").value);
           fd.append("bank", $("impBankName").value.trim());
@@ -1058,6 +1278,7 @@
             `✓ Imported ${res.imported} question(s) (skipped ${res.skipped}). Breakdown: ${breakdown}`,
           );
           $("smartExamImportForm").reset();
+          await refreshQBankSummary();
         } finally {
           btn.disabled = false;
         }
@@ -1964,6 +2185,7 @@
         const bank = $("moveBankSelect")?.value || "";
         if (!bank) throw Error(tr("اختر البنك المراد نقله.", "Select a bank to move."));
         const target_category = $("moveTargetCat")?.value || "arab_board";
+        const exam_part = $("moveTargetPart")?.value || "";
         const exam_year = ($("moveExamYear")?.value || "").trim();
         const auto_classify = Boolean($("moveAutoClassify")?.checked);
         const msg = $("moveBankStatus");
@@ -1975,16 +2197,17 @@
           const res = await A().api("/api/admin/exams/move-bank", "POST", {
             bank,
             target_category,
+            exam_part,
             exam_year,
             auto_classify,
           });
           const doneTxt = tr(
-            `✓ تم نقل ${res.moved} سؤال من «${res.bank}» إلى قسم ${res.target_category} بنجاح.`,
-            `✓ Moved ${res.moved} questions from "${res.bank}" to ${res.target_category}.`,
+            `✓ تم نقل ${res.moved} سؤال من «${res.bank}» إلى قسم ${res.target_category}${res.exam_part ? " (" + res.exam_part.toUpperCase() + ")" : ""} بنجاح.`,
+            `✓ Moved ${res.moved} questions from "${res.bank}" to ${res.target_category}${res.exam_part ? " (" + res.exam_part.toUpperCase() + ")" : ""}.`,
           );
           if (msg) msg.textContent = doneTxt;
           $("status").textContent = doneTxt;
-          await loadExamCategory(target_category);
+          await refreshQBankSummary();
         } finally {
           if (submitBtn) submitBtn.disabled = false;
         }
@@ -2641,7 +2864,7 @@
       if (m === "mcq") renderRefChecklist("mcqRefList", "mcq");
       if (m === "osce") renderRefChecklist("osceRefList", "osce");
       if (m === "calculators") renderCalculators();
-      if (m === "banks") A().run(() => loadExamCategory(examCategory))();
+      if (m === "banks") A().run(() => openQBankRoot())();
     },
   };
 })();

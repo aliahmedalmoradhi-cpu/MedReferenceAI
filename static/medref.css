@@ -1135,3 +1135,116 @@ html[data-ui="modern"] #bottomNav {
   html[data-ui="modern"] #banks .tabs-bar { flex-wrap: wrap; gap: 6px; }
   html[data-ui="modern"] #banks button { white-space: nowrap; flex: 1 1 auto; }
 }
+
+/* =========================================================================
+   Step-by-Step Boards & Question Banks Drill-Down UI
+   ========================================================================= */
+.qb-step-head { margin-bottom: 16px; }
+.qb-step-head h2 { margin: 0 0 4px; font-size: 20px; }
+.qb-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.qb-nav-bar h2 { margin: 0; font-size: 18px; flex: 1 1 auto; }
+.qb-back-btn { padding: 7px 14px; font-size: 13px; border-radius: 10px; }
+.qb-root-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.qb-parts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.qb-items-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+.qb-big-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 24px 16px;
+  border-radius: 18px;
+  background: var(--card, var(--panel));
+  border: 1.5px solid var(--line);
+  color: var(--ink);
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  box-shadow: 0 4px 14px rgba(15, 39, 64, 0.05);
+}
+.qb-big-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent, #0d7a73);
+  box-shadow: 0 8px 22px rgba(13, 122, 115, 0.14);
+}
+.qb-big-card strong { font-size: 17px; font-weight: 800; color: var(--ink); }
+.qb-big-card small { font-size: 12.5px; color: var(--muted); }
+.qb-card-icon {
+  width: 50px;
+  height: 50px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 24px;
+  background: rgba(13, 122, 115, 0.12);
+}
+.qb-count-pill {
+  display: inline-block;
+  padding: 3px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(13, 122, 115, 0.12);
+  color: var(--accent, #0d7a73);
+}
+.qb-item-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--card, var(--panel));
+  border: 1px solid var(--line);
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+.qb-item-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--accent, #0d7a73);
+}
+.qb-item-card strong { font-size: 15px; font-weight: 700; color: var(--ink); }
+.qb-add-bank-card {
+  border: 2px dashed var(--accent, #0d7a73);
+  background: rgba(13, 122, 115, 0.05);
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+body.dark .qb-big-card,
+body.dark .qb-item-card {
+  background: #111d2e;
+  border-color: #243852;
+  color: #f1f5f9;
+}
+body.dark .qb-big-card strong,
+body.dark .qb-item-card strong { color: #f8fafc; }
+body.dark .qb-count-pill { background: rgba(45, 212, 191, 0.16); color: #5eead4; }
+@media (max-width: 720px) {
+  .qb-root-grid, .qb-parts-grid { grid-template-columns: 1fr; }
+  .qb-items-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -666,10 +666,51 @@ def initialize_database():
           ADD COLUMN IF NOT EXISTS remember_box text NOT NULL DEFAULT '',
           ADD COLUMN IF NOT EXISTS wrong_reasons jsonb NOT NULL DEFAULT '{}'::jsonb,
           ADD COLUMN IF NOT EXISTS verification_status text NOT NULL DEFAULT 'unverified',
-          ADD COLUMN IF NOT EXISTS verified_citation text NOT NULL DEFAULT '';
+          ADD COLUMN IF NOT EXISTS verified_citation text NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS exam_part text NOT NULL DEFAULT '';
           CREATE INDEX IF NOT EXISTS bank_items_cat_year_sys ON bank_items(category, exam_year, system_name);
-          CREATE INDEX IF NOT EXISTS bank_items_classify_idx ON bank_items(category, subject, chapter, exam_year, source_ref);
-          CREATE TABLE IF NOT EXISTS qbank_user_state(
+          CREATE INDEX IF NOT EXISTS bank_items_cat_part_year ON bank_items(category, exam_part, exam_year);
+          CREATE INDEX IF NOT EXISTS bank_items_classify_idx ON bank_items(category, subject, chapter, exam_year, source_ref);""")
+        # Safe one-time idempotent migration: move any Arab Board bank in Question Banks -> Arab Board Part 2 (by year)
+        try:
+            mig_done = conn.execute(
+                "SELECT value FROM app_settings WHERE key='migrated_arab_board_bank_p2_v1'"
+            ).fetchone()
+            if not mig_done:
+                arab_rows = conn.execute(
+                    "SELECT id, bank, topic, subject, source_ref, stem, exam_year FROM bank_items "
+                    "WHERE COALESCE(category,'bank')='bank' AND ("
+                    "  LOWER(bank) LIKE '%%arab%%board%%' OR LOWER(bank) LIKE '%%arab_board%%' "
+                    "  OR bank LIKE '%%البورد العربي%%' OR bank LIKE '%%بورد عربي%%'"
+                    ")"
+                ).fetchall()
+                for r in arab_rows:
+                    yr = r["exam_year"]
+                    if yr is None:
+                        hay = f"{r['bank'] or ''} {r['topic'] or ''} {r['subject'] or ''} {r['source_ref'] or ''} {(r['stem'] or '')[:200]}"
+                        m_yr = re.search(r"\b(199\d|20[0-3]\d)\b", hay)
+                        if m_yr:
+                            yr = int(m_yr.group(1))
+                    conn.execute(
+                        "UPDATE bank_items SET category='arab_board', exam_part='part2', exam_year=COALESCE(%s, exam_year) WHERE id=%s",
+                        (yr, r["id"]),
+                    )
+                # Ensure legacy board rows without exam_part are assigned to part1/part2 cleanly
+                legacy_boards = conn.execute(
+                    "SELECT id, bank, topic, subject FROM bank_items "
+                    "WHERE COALESCE(category,'bank') IN ('arab_board','yemeni_board') AND COALESCE(exam_part,'')=''"
+                ).fetchall()
+                for r in legacy_boards:
+                    hay = f"{r['bank'] or ''} {r['topic'] or ''} {r['subject'] or ''}".lower()
+                    inferred = "part1" if any(k in hay for k in ("part 1", "part1", "p1", "الجزء الأول", "بارت 1", "بارت ون")) else "part2"
+                    conn.execute("UPDATE bank_items SET exam_part=%s WHERE id=%s", (inferred, r["id"]))
+                conn.execute(
+                    "INSERT INTO app_settings(key,value) VALUES('migrated_arab_board_bank_p2_v1','1') "
+                    "ON CONFLICT(key) DO UPDATE SET value='1'"
+                )
+        except Exception as _mig_err:
+            log.warning("Arab Board Part 2 migration skipped: %s", _mig_err)
+        conn.execute("""CREATE TABLE IF NOT EXISTS qbank_user_state(
             user_id bigint REFERENCES users(id) ON DELETE CASCADE,
             question_id bigint REFERENCES bank_items(id) ON DELETE CASCADE,
             flagged int NOT NULL DEFAULT 0,
