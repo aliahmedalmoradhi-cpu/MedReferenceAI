@@ -15,6 +15,7 @@ import re
 import secrets
 import threading
 import time
+import traceback
 from datetime import date, timedelta
 from contextlib import contextmanager
 from functools import wraps
@@ -491,14 +492,14 @@ def _get_db_pool():
                 pass
         sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
         min_size = max(1, min(4, int(os.getenv("DB_POOL_MIN", "1"))))
-        max_size = max(min_size, min(20, int(os.getenv("DB_POOL_MAX", "8"))))
+        max_size = max(min_size, min(20, int(os.getenv("DB_POOL_MAX", "4"))))
         _DB_POOL = _PgConnectionPool(
             conninfo=DB_URI,
             min_size=min_size,
             max_size=max_size,
-            timeout=12.0,
+            timeout=15.0,
             max_lifetime=600.0,
-            max_idle=180.0,
+            max_idle=120.0,
             check=_PgConnectionPool.check_connection,
             kwargs={
                 "sslmode": sslmode,
@@ -513,32 +514,108 @@ def _get_db_pool():
         return _DB_POOL
 
 
+_SECRET_LOG_PATTERNS = (
+    (re.compile(r"(?i)\b(postgres(?:ql)?|redis|https?|amqp)://[^@\s]+@"), r"\1://[REDACTED]@"),
+    (re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|authorization)\s*[:=]\s*[^\s,;\"'&]+"), r"\1=[REDACTED]"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+"), "Bearer [REDACTED]"),
+    (re.compile(r"\b(?:hf_[A-Za-z0-9]{10,}|AIza[A-Za-z0-9_\-]{15,}|sk-[A-Za-z0-9_\-]{12,}|gh[po]_[A-Za-z0-9]{15,}|github_pat_[A-Za-z0-9_]{15,})\b"), "[REDACTED_TOKEN]"),
+)
+
+
+def _sanitize_error_text(raw: str, max_len: int = 300) -> str:
+    """Redact credentials, tokens, and connection secrets before writing to logs."""
+    text = str(raw or "").replace("\r", " ").replace("\n", " ").strip()
+    for env_key in ("SECRET_KEY", "DB_PASSWORD", "DATABASE_URL", "GEMINI_API_KEY", "HF_TOKEN", "HF_STORAGE_TOKEN"):
+        val = os.getenv(env_key, "")
+        if val and len(val) >= 6 and val in text:
+            text = text.replace(val, "[REDACTED]")
+    for pat, repl in _SECRET_LOG_PATTERNS:
+        text = pat.sub(repl, text)
+    if len(text) > max_len:
+        text = text[: max_len - 3] + "..."
+    return text
+
+
+def _extract_error_origin(error: BaseException) -> str:
+    """Return a concise file:line (func) origin without exposing local variables."""
+    tb = getattr(error, "__traceback__", None)
+    if tb is None:
+        return "unknown"
+    frames = traceback.extract_tb(tb)
+    if not frames:
+        return "unknown"
+    app_root = str(Path(__file__).resolve().parent)
+    chosen = frames[-1]
+    for fr in reversed(frames):
+        if fr.filename.startswith(app_root):
+            chosen = fr
+            break
+    return f"{Path(chosen.filename).name}:{chosen.lineno}({chosen.name})"
+
+
+class DatabaseUnavailableError(RuntimeError):
+    """Raised when the database pool or connection cannot be acquired."""
+
+
 @contextmanager
 def db():
     pool = None
     try:
         pool = _get_db_pool()
-    except (psycopg.Error, ValueError, RuntimeError):
-        raise RuntimeError("Database unavailable. Check the pooler URI and password.") from None
+    except (psycopg.Error, ValueError, RuntimeError) as exc:
+        app.logger.error("DB pool initialization failed (%s): %s", type(exc).__name__, _sanitize_error_text(str(exc)))
+        raise DatabaseUnavailableError("Database unavailable. Check the pooler URI and password.") from None
 
     if pool is not None:
+        conn_cm = None
+        connection = None
+        last_exc = None
+        for attempt in range(2):
+            try:
+                conn_cm = pool.connection(timeout=15.0)
+                connection = conn_cm.__enter__()
+                connection.execute("SET LOCAL search_path TO pg_catalog, medref_private")
+                last_exc = None
+                break
+            except psycopg.Error as exc:
+                last_exc = exc
+                if conn_cm is not None:
+                    try:
+                        conn_cm.__exit__(type(exc), exc, exc.__traceback__)
+                    except Exception:
+                        pass
+                    conn_cm = None
+                    connection = None
+                if attempt == 0:
+                    app.logger.warning(
+                        "Transient DB checkout failed (%s), retrying once: %s",
+                        type(exc).__name__,
+                        _sanitize_error_text(str(exc)),
+                    )
+                    continue
+        if last_exc is not None or connection is None:
+            app.logger.error(
+                "DB connection checkout failed (%s): %s",
+                type(last_exc).__name__ if last_exc else "UnknownError",
+                _sanitize_error_text(str(last_exc)) if last_exc else "no connection",
+            )
+            raise DatabaseUnavailableError("Database unavailable. Check the pooler URI and password.") from None
         try:
-            with pool.connection(timeout=12.0) as connection:
-                with connection:
-                    connection.execute("SET LOCAL search_path TO pg_catalog, medref_private")
-                    yield connection
-            return
-        except psycopg.Error:
-            raise RuntimeError("Database unavailable. Check the pooler URI and password.") from None
+            with connection:
+                yield connection
+        finally:
+            conn_cm.__exit__(None, None, None)
+        return
 
     sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
     try:
         connection = psycopg.connect(DB_URI, sslmode=sslmode, connect_timeout=12,
                                      row_factory=dict_row, prepare_threshold=None)
-    except (psycopg.Error, ValueError):
-        raise RuntimeError("Database unavailable. Check the pooler URI and password.") from None
-    with connection:
         connection.execute("SET LOCAL search_path TO pg_catalog, medref_private")
+    except (psycopg.Error, ValueError) as exc:
+        app.logger.error("Direct DB connect failed (%s): %s", type(exc).__name__, _sanitize_error_text(str(exc)))
+        raise DatabaseUnavailableError("Database unavailable. Check the pooler URI and password.") from None
+    with connection:
         yield connection
 
 
@@ -673,6 +750,7 @@ def initialize_database():
           CREATE INDEX IF NOT EXISTS bank_items_classify_idx ON bank_items(category, subject, chapter, exam_year, source_ref);""")
         # Safe one-time idempotent migration: move any Arab Board bank in Question Banks -> Arab Board Part 2 (by year)
         try:
+            conn.execute("SAVEPOINT arab_board_p2_mig")
             mig_done = conn.execute(
                 "SELECT value FROM app_settings WHERE key='migrated_arab_board_bank_p2_v1'"
             ).fetchone()
@@ -708,8 +786,13 @@ def initialize_database():
                     "INSERT INTO app_settings(key,value) VALUES('migrated_arab_board_bank_p2_v1','1') "
                     "ON CONFLICT(key) DO UPDATE SET value='1'"
                 )
+            conn.execute("RELEASE SAVEPOINT arab_board_p2_mig")
         except Exception as _mig_err:
-            log.warning("Arab Board Part 2 migration skipped: %s", _mig_err)
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT arab_board_p2_mig")
+            except Exception:
+                pass
+            app.logger.warning("Arab Board Part 2 migration skipped: %s", _sanitize_error_text(str(_mig_err)))
         conn.execute("""CREATE TABLE IF NOT EXISTS qbank_user_state(
             user_id bigint REFERENCES users(id) ON DELETE CASCADE,
             question_id bigint REFERENCES bank_items(id) ON DELETE CASCADE,
@@ -4592,14 +4675,45 @@ def handle_ai_error(error):
     return jsonify(error=str(error)), 503
 
 
+@app.errorhandler(DatabaseUnavailableError)
+def handle_db_unavailable_error(error):
+    err_id = secrets.token_hex(4)
+    app.logger.error(
+        "Database unavailable [id=%s] %s %s: %s",
+        err_id,
+        request.method,
+        request.path,
+        _sanitize_error_text(str(error)),
+    )
+    if request.path.startswith("/api/"):
+        return jsonify(
+            error="Database temporarily unavailable. Please retry in a moment.",
+            error_id=err_id,
+        ), 503
+    return f"Database temporarily unavailable (ref: {err_id}).", 503
+
+
 @app.errorhandler(Exception)
 def handle_unexpected_error(error):
     if isinstance(error, HTTPException):
         return error
-    app.logger.error("Request failed (%s)",type(error).__name__)
+    err_id = secrets.token_hex(4)
+    pg_code = getattr(error, "sqlstate", None)
+    origin = _extract_error_origin(error)
+    safe_msg = _sanitize_error_text(str(error))
+    app.logger.error(
+        "Request failed [id=%s] %s %s -> %s%s at %s: %s",
+        err_id,
+        request.method,
+        request.path,
+        type(error).__name__,
+        f"(sqlstate={pg_code})" if pg_code else "",
+        origin,
+        safe_msg,
+    )
     if request.path.startswith("/api/"):
-        return jsonify(error="Unexpected server error. Check application logs."), 500
-    return "Unexpected server error. Check application logs.", 500
+        return jsonify(error="Unexpected server error. Check application logs.", error_id=err_id), 500
+    return f"Unexpected server error. Check application logs (ref: {err_id}).", 500
 
 
 @app.get("/favicon.ico")
