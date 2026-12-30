@@ -26,6 +26,7 @@ from io import BytesIO
 
 import pymupdf as fitz
 from flask import Blueprint, abort, jsonify, request, send_file
+from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from clinical_tools import (
@@ -1052,7 +1053,16 @@ Return ONLY valid JSON:
         imported = 0
         skipped = 0
         by_system: dict[str, int] = {}
+        seen_uids: set[str] = set()
+        insert_sql = """INSERT INTO bank_items(bank,page,stem,choices,correct,note,norm,fingerprint,uid,subject,topic,category,exam_year,system_name,exam_part)
+                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT(bank,page,fingerprint) DO UPDATE
+                       SET correct=excluded.correct,note=excluded.note,subject=excluded.subject,
+                           topic=excluded.topic,category=excluded.category,exam_year=excluded.exam_year,
+                           system_name=excluded.system_name,exam_part=excluded.exam_part
+                       RETURNING id"""
         with db_fn() as conn:
+            use_savepoint = hasattr(conn, "transaction")
             for idx, r in enumerate(extracted[:5000], start=1):
                 stem = str(r.get("stem") or r.get("question") or "").strip()[:6000]
                 raw_opts = r.get("choices") or r.get("options") or []
@@ -1080,16 +1090,33 @@ Return ONLY valid JSON:
                     continue
                 fp = hashlib.sha256((norm + json.dumps(opts, ensure_ascii=False)).encode("utf-8")).hexdigest()
                 uid = str(r.get("uid") or f"{category}-{q_year or 'any'}-{fp[:16]}")[:120]
-                res_row = conn.execute(
-                    """INSERT INTO bank_items(bank,page,stem,choices,correct,note,norm,fingerprint,uid,subject,topic,category,exam_year,system_name,exam_part)
-                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                       ON CONFLICT(bank,page,fingerprint) DO UPDATE
-                       SET correct=excluded.correct,note=excluded.note,subject=excluded.subject,
-                           topic=excluded.topic,category=excluded.category,exam_year=excluded.exam_year,
-                           system_name=excluded.system_name,exam_part=excluded.exam_part
-                       RETURNING id""",
-                    (bank_name, page_num, stem, Jsonb(opts), correct, note, norm, fp, uid, subj, top, category, q_year, sys_name, exam_part),
-                ).fetchone()
+                if uid in seen_uids:
+                    skipped += 1
+                    continue
+                seen_uids.add(uid)
+                insert_params = (
+                    bank_name, page_num, stem, Jsonb(opts), correct, note, norm,
+                    fp, uid, subj, top, category, q_year, sys_name, exam_part,
+                )
+                if use_savepoint:
+                    try:
+                        with conn.transaction():
+                            res_row = conn.execute(insert_sql, insert_params).fetchone()
+                    except UniqueViolation:
+                        res_row = conn.execute(
+                            """UPDATE bank_items
+                               SET stem=%s,choices=%s,correct=%s,note=%s,norm=%s,fingerprint=%s,
+                                   subject=%s,topic=%s,category=%s,exam_year=%s,system_name=%s,exam_part=%s
+                               WHERE bank=%s AND uid=%s
+                               RETURNING id""",
+                            (
+                                stem, Jsonb(opts), correct, note, norm, fp,
+                                subj, top, category, q_year, sys_name, exam_part,
+                                bank_name, uid,
+                            ),
+                        ).fetchone()
+                else:
+                    res_row = conn.execute(insert_sql, insert_params).fetchone()
                 if res_row:
                     imported += 1
                     by_system[sys_name] = by_system.get(sys_name, 0) + 1
