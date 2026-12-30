@@ -261,3 +261,10 @@ def test_p12_large_qbank_multi_format_external_fts_restart_and_rbac(tmp_path, mo
     assert r_home.status_code == 200
     assert r_home.headers.get("Content-Encoding") == "gzip"
     assert len(r_home.data) < 25_000, f"Gzipped HTML too large: {len(r_home.data)} bytes"
+
+    # Clean up test fixtures so subsequent suites see an isolated PG16 database
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM bank_items WHERE stem LIKE 'Arab Board Q%%'")
+        conn.execute("DELETE FROM books WHERE title = 'ADA 2024 DKA Reference Pack'")
+        conn.execute("DELETE FROM users WHERE email IN ('admin.p12@medref.test', 'doc.p12@medref.test')")
