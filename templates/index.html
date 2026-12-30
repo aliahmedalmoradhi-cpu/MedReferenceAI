@@ -149,12 +149,14 @@
       <small data-ar="تصفح حسب المواضيع والسنوات" data-en="Browse by Topics &amp; Years">تصفح حسب المواضيع والسنوات</small>
       <span class="qb-count-pill" id="qbCountPart1">0</span>
     </button>
+    <button type="button" class="secondary qb-add-files-btn hidden" id="qbAddPart1" data-ar="+ إضافة ملفات للجزء 1" data-en="+ Add files to Part 1">+ إضافة ملفات للجزء 1</button>
     <button type="button" class="qb-big-card qb-part-card" id="qbBtnPart2" data-part="part2">
       <span class="qb-card-icon">②</span>
       <strong data-ar="Part 2 — الجزء الثاني" data-en="Part 2">Part 2 — الجزء الثاني</strong>
       <small data-ar="تصفح حسب المواضيع والسنوات" data-en="Browse by Topics &amp; Years">تصفح حسب المواضيع والسنوات</small>
       <span class="qb-count-pill" id="qbCountPart2">0</span>
     </button>
+    <button type="button" class="secondary qb-add-files-btn hidden" id="qbAddPart2" data-ar="+ إضافة ملفات للجزء 2" data-en="+ Add files to Part 2">+ إضافة ملفات للجزء 2</button>
   </div>
 </div>
 
@@ -222,7 +224,8 @@
 </div>
 
 <div id="smartExamImportPanel" class="hidden">
-<div class="qb-nav-bar"><button type="button" class="secondary qb-back-btn" data-qb-home="1" data-ar="← رجوع للبنوك" data-en="← Back">← رجوع للبنوك</button><h2 data-ar="رفع وإضافة بنك أو أسئلة جديدة" data-en="Smart Exam &amp; Question Importer">رفع وإضافة بنك أو أسئلة جديدة</h2></div>
+<div class="qb-nav-bar"><button type="button" class="secondary qb-back-btn" id="qbBackFromImport" data-ar="← رجوع" data-en="← Back">← رجوع</button><h2 data-ar="رفع وإضافة بنك أو أسئلة جديدة" data-en="Smart Exam &amp; Question Importer">رفع وإضافة بنك أو أسئلة جديدة</h2></div>
+<p id="smartImportContext" class="muted" style="font-weight:700"></p>
 <p class="muted" data-ar="ارفع ملف الأسئلة بأي صيغة (JSON / JSONL.GZ / PDF / صور) وحدد البورد والجزء (Part 1 / Part 2) والسنة أو ارفع بنكاً جديداً." data-en="Upload questions in JSON, JSONL.GZ, PDF, or images. Choose Board, Part 1/2, Year, or add a new Question Bank."></p>
 <form id="smartExamImportForm" class="stack">
 <div class="clinical-grid">

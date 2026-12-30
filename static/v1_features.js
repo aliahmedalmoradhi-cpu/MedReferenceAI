@@ -982,7 +982,49 @@
   }
 
   function _isAdminUser() {
-    return Boolean(A().getState?.()?.user?.admin);
+    return Boolean(A().getUser?.()?.admin);
+  }
+
+  let uploadReturn = null;
+  function openUploadFor(ctx, returnFn) {
+    uploadReturn = returnFn || null;
+    const cat = ctx.category || examCategory;
+    if ($("impCategory")) $("impCategory").value = cat;
+    if ($("impPart")) $("impPart").value = cat === "bank" ? "" : (ctx.part || examPart || "part2");
+    if ($("impYear")) $("impYear").value = ctx.year || "";
+    const sel = $("impSystem");
+    if (sel) {
+      const v = ctx.system || "auto";
+      if (![...sel.options].some((o) => o.value === v)) {
+        const o = document.createElement("option");
+        o.value = v; o.textContent = v; sel.append(o);
+      }
+      sel.value = v;
+    }
+    if ($("impBankName")) $("impBankName").value = ctx.bank || "";
+    const parts = [_boardLabel(cat)];
+    if (cat !== "bank" && (ctx.part || examPart)) parts.push(_partLabel(ctx.part || examPart));
+    if (ctx.year) parts.push(tr("سنة ", "Year ") + ctx.year);
+    if (ctx.system) parts.push(ctx.system);
+    if (ctx.bank) parts.push(ctx.bank);
+    const banner = $("smartImportContext");
+    if (banner) banner.textContent = tr("الرفع إلى: ", "Uploading to: ") + parts.join(" · ");
+    showQBankPage("smartExamImportPanel");
+  }
+  function _addFilesBtn(ctx, returnFn) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary qb-add-files-btn";
+    b.textContent = tr("+ ملفات", "+ Files");
+    b.onclick = (e) => { e.stopPropagation(); openUploadFor(ctx, returnFn); };
+    return b;
+  }
+  function _wrapCard(card, ctx, returnFn) {
+    if (!_isAdminUser()) return card;
+    const w = document.createElement("div");
+    w.className = "qb-card-wrap";
+    w.append(card, _addFilesBtn(ctx, returnFn));
+    return w;
   }
 
   function _boardLabel(cat) {
@@ -1027,6 +1069,7 @@
     const sum = qbankSummaryCache || (await refreshQBankSummary());
     const info = sum[cat] || { total: 0, part1: 0, part2: 0 };
     if ($("qbPartsTitle")) $("qbPartsTitle").textContent = _boardLabel(cat);
+    for (const n of [1, 2]) $("qbAddPart" + n)?.classList.toggle("hidden", !_isAdminUser());
     if ($("qbCountPart1")) $("qbCountPart1").textContent = _qLabel(info.part1 || 0);
     if ($("qbCountPart2")) $("qbCountPart2").textContent = _qLabel(info.part2 || 0);
     showQBankPage("qbankStepParts");
@@ -1104,7 +1147,9 @@
         const label = `${_boardLabel(examCategory)} · ${examPart === "part1" ? "Part 1" : "Part 2"} · ${val}`;
         await openPracticeForQuestions(label, ids, "detail");
       });
-      grid.append(card);
+      const ctx = { category: examCategory, part: examPart };
+      if (examViewMode === "year") ctx.year = val; else ctx.system = val;
+      grid.append(_wrapCard(card, ctx, () => openBoardPartDetail(examCategory, examPart)));
     });
 
     if (_isAdminUser()) {
@@ -1164,7 +1209,7 @@
         );
         await openPracticeForQuestions(entry.bank, ids, "banksGrid");
       });
-      grid.append(card);
+      grid.append(_wrapCard(card, { category: "bank", bank: entry.bank }, () => openQuestionBanksGrid()));
     });
 
     if (!banks.length && !_isAdminUser()) {
@@ -1190,11 +1235,7 @@
       sub.className = "muted";
       sub.textContent = tr("للأدمن فقط · رفع بنك جديد", "Admin only · Upload new bank");
       addCard.append(plus, lbl, sub);
-      addCard.onclick = () => {
-        if ($("impCategory")) $("impCategory").value = "bank";
-        if ($("impPart")) $("impPart").value = "";
-        showQBankPage("smartExamImportPanel");
-      };
+      addCard.onclick = () => openUploadFor({ category: "bank" }, () => openQuestionBanksGrid());
       grid.append(addCard);
     }
 
@@ -1227,6 +1268,16 @@
         else if (practiceBackTarget === "banksGrid") await openQuestionBanksGrid();
         else await openQBankRoot();
       });
+    }
+    if ($("qbBackFromImport")) {
+      $("qbBackFromImport").onclick = A().run(async () => {
+        const f = uploadReturn; uploadReturn = null;
+        if (f) await f(); else await openQBankRoot();
+      });
+    }
+    for (const n of [1, 2]) {
+      const b = $("qbAddPart" + n);
+      if (b) b.onclick = () => openUploadFor({ category: examCategory, part: "part" + n }, () => openBoardParts(examCategory));
     }
     document.querySelectorAll('[data-qb-home="1"]').forEach((btn) => {
       btn.onclick = A().run(() => openQBankRoot());

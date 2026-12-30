@@ -152,3 +152,8 @@ All notable changes to MedReference AI are documented in this file.
 ### Fixed
 - `static/medref.css`: Prevented mid-word wrapping on mobile (`<=640px`) QBank action button bars.
 - `tests/test_app_integration.py` & `tests/test_phase5_p2.py`: Reconciled 2 legacy assertions with Phase 9 PPTX citation rules and Phases 6–10 API additions (`79/79` cumulative tests passing).
+
+## QBank v2.1.1
+- Admin-only "+ ملفات / Add files" buttons at every level: Parts page (Part 1/2), detail header, each year and topic card, each bank card, and "Add bank".
+- The Smart Import panel is pre-filled with the section context (category, part, year, system, bank) and the back button returns to the originating page.
+- Fixed admin detection (`MedRefApp.getUser`), which had hidden admin-only controls.

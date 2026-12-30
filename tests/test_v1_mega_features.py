@@ -41,7 +41,8 @@ class ExtendedInMemoryDB(InMemoryDB):
 
         # bank_items insert/select/update
         if q_low.startswith("insert into bank_items("):
-            bank, page, stem, choices, correct, note, norm, fp, uid, subj, top, cat, yr, sys_name = params
+            bank, page, stem, choices, correct, note, norm, fp, uid, subj, top, cat, yr, sys_name, *_rest = params
+            ex_part = _rest[0] if _rest else ""
             opts = choices.obj if hasattr(choices, "obj") else choices
             for row in self.bank_items:
                 if row["bank"] == bank and row["page"] == page and row["fingerprint"] == fp:
@@ -53,7 +54,7 @@ class ExtendedInMemoryDB(InMemoryDB):
                 "bank": bank, "page": page, "stem": stem, "choices": opts,
                 "correct": correct, "note": note, "norm": norm, "fingerprint": fp,
                 "uid": uid, "subject": subj, "topic": top, "category": cat,
-                "exam_year": yr, "system_name": sys_name,
+                "exam_year": yr, "system_name": sys_name, "exam_part": ex_part,
                 "printed": None, "number": None, "figure": None, "review": None, "scan_count": None,
             }
             self.bank_items.append(rec)
@@ -268,16 +269,16 @@ class ExtendedInMemoryDB(InMemoryDB):
             return res
 
         # Admin bank mover (POST /api/admin/exams/move-bank)
-        if q_low.startswith("select id,stem,choices,note,system_name,subject from bank_items where bank=%s"):
+        if q_low.startswith("select id,bank,topic,stem,choices,note,system_name,subject,exam_year from bank_items where bank=%s"):
             (bank_name,) = params
             rows = [dict(r) for r in self.bank_items if r["bank"] == bank_name]
             return FakeResult(rows)
 
-        if q_low.startswith("update bank_items set category=%s, exam_year=coalesce(%s, exam_year), system_name=%s, subject=%s where id=%s"):
-            cat, yr, sys_n, subj, qid = params
+        if q_low.startswith("update bank_items set category=%s, exam_part=%s, exam_year=coalesce(%s, exam_year), system_name=%s, subject=%s where id=%s"):
+            cat, ex_part, yr, sys_n, subj, qid = params
             for r in self.bank_items:
                 if r["id"] == qid:
-                    r.update(category=cat, exam_year=(yr if yr is not None else r.get("exam_year")), system_name=sys_n, subject=subj)
+                    r.update(category=cat, exam_part=ex_part, exam_year=(yr if yr is not None else r.get("exam_year")), system_name=sys_n, subject=subj)
             return FakeResult()
 
         # Admin direct question edit (PATCH /api/admin/exams/item/<id>)
