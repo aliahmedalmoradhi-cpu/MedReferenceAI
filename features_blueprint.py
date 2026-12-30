@@ -1687,6 +1687,54 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
                 by_system[sys_name] = by_system.get(sys_name, 0) + 1
         return jsonify(ok=True, bank=bank_name, target_category=target_cat, exam_part=target_part, exam_year=exam_year, moved=moved, by_system=by_system)
 
+    @bp.post("/api/admin/exams/delete-bank")
+    @require_auth(admin=True)
+    def admin_delete_exam_bank(user_row):
+        data = request.get_json(silent=True) or {}
+        category = str(data.get("category") or "").strip().lower()
+        bank_name = str(data.get("bank") or "").strip()
+        part = _norm_exam_part(data.get("exam_part") or data.get("part"))
+        year_raw = str(data.get("exam_year") or data.get("year") or "").strip()
+        year_val = int(year_raw) if year_raw.isdecimal() and 1990 <= int(year_raw) <= 2100 else None
+        system_raw = str(data.get("system_name") or data.get("system") or "").strip()
+
+        if not bank_name and year_val is None and not system_raw:
+            return jsonify(error="حدد البنك أو السنة أو الموضوع المراد حذفه / Specify bank, year, or topic to delete"), 400
+
+        clauses: list[str] = []
+        params: list = []
+        if category in VALID_EXAM_CATEGORIES:
+            clauses.append("COALESCE(category,'bank')=%s")
+            params.append(category)
+        if bank_name:
+            clauses.append("bank=%s")
+            params.append(bank_name)
+        if part == "part1":
+            clauses.append("COALESCE(exam_part,'')='part1'")
+        elif part == "part2":
+            clauses.append("COALESCE(NULLIF(exam_part,''),'part2')='part2'")
+        if year_val is not None:
+            clauses.append("exam_year=%s")
+            params.append(year_val)
+        if system_raw:
+            clauses.append("COALESCE(NULLIF(system_name,''), NULLIF(subject,''), 'General Internal Medicine')=%s")
+            params.append(system_raw)
+
+        where_sql = " AND ".join(clauses)
+        with db_fn() as conn:
+            deleted_rows = conn.execute(
+                f"DELETE FROM bank_items WHERE {where_sql} RETURNING id",
+                tuple(params),
+            ).fetchall()
+            if bank_name and not year_val and not system_raw:
+                rem = conn.execute("SELECT 1 FROM bank_items WHERE bank=%s LIMIT 1", (bank_name,)).fetchone()
+                if not rem:
+                    conn.execute("DELETE FROM bank_scans WHERE bank=%s", (bank_name,))
+        deleted_count = len(deleted_rows)
+        if not deleted_count:
+            return jsonify(error="لم يُعثر على أسئلة مطابقة للحذف / No matching questions found"), 404
+        return jsonify(ok=True, deleted=deleted_count, bank=bank_name, category=category, exam_part=part, exam_year=year_val, system_name=system_raw)
+
     @bp.patch("/api/admin/exams/item/<int:item>")
     @require_auth(admin=True)
     def admin_edit_exam_item(user_row, item: int):
