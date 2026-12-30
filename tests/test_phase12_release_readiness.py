@@ -1,0 +1,263 @@
+"""Phase 12: Final Release Readiness End-to-End Verification Suite.
+
+Verifies on real PostgreSQL 16 + real disk/external storage:
+1. Security, RBAC, Privacy & Zero-Cost guardrails (no hardcoded secrets, 401/403 isolation, $0 defaults).
+2. Large multi-format ingestion (500-question SQLite QBank + ZIP containing JSON & CSV) & deduplication.
+3. External FTS5 persistence across cold restart (compressed snapshot -> wipe local index -> restore -> exact search).
+4. Performance & low-bandwidth delivery (Gzip HTML < 25KB).
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+from werkzeug.security import generate_password_hash
+
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-phase12-32-chars-min")
+os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+os.environ.setdefault("MEDREF_SKIP_DB_INIT", "1")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+import app as medref
+import clinical_fts_engine
+import medref_ai_engine
+import storage_backend
+
+PG_TEST_URL = os.getenv(
+    "MEDREF_PG_TEST_URL",
+    "postgresql://medref_test:medref_test_pw@127.0.0.1:5432/medref_drill_src",
+)
+
+
+def _build_large_sqlite_qbank(tmp_path: Path, count: int = 500) -> bytes:
+    db_file = tmp_path / "large_board_500.sqlite"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        "CREATE TABLE questions (id INTEGER PRIMARY KEY, stem TEXT, choices TEXT, "
+        "answer_index INTEGER, explanation TEXT, specialty TEXT, year INTEGER)"
+    )
+    rows = []
+    for i in range(1, count + 1):
+        spec = ["Cardiology", "Endocrinology", "Nephrology", "Pulmonology"][i % 4]
+        choices = json.dumps([f"Option A {i}", f"Option B {i}", f"Option C {i}", f"Option D {i}"])
+        rows.append((
+            i,
+            f"Arab Board Q{i}: 55-year-old patient presents with {spec} case #{i} requiring first-line management.",
+            choices,
+            i % 4,
+            f"Guideline-based explanation for {spec} question #{i}.",
+            spec,
+            2024,
+        ))
+    conn.executemany("INSERT INTO questions VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    conn.close()
+    return db_file.read_bytes()
+
+
+def test_p12_security_secrets_scan_and_zero_cost_defaults():
+    """Verify zero hardcoded secrets in tracked files, hidden provider branding, and $0-budget defaults."""
+    tracked = subprocess.check_output(
+        ["git", "ls-files"], cwd=str(REPO_ROOT), text=True
+    ).splitlines()
+    secret_patterns = [
+        re.compile(r"AIzaSy[0-9A-Za-z_-]{30,}"),
+        re.compile(r"sk-[A-Za-z0-9]{20,}"),
+        re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"),
+        re.compile(r"hf_[A-Za-z0-9]{20,}"),
+        re.compile(r"postgresql://[^:\s]+:[^@\s]+@[^1][^\s]+"),
+    ]
+    leaks = []
+    for rel in tracked:
+        if rel == ".env.example" or rel.startswith("tests/") or rel.endswith((".md", ".png", ".pptx")):
+            continue
+        fp = REPO_ROOT / rel
+        if not fp.is_file() or fp.stat().st_size > 2_000_000:
+            continue
+        txt = fp.read_text(encoding="utf-8", errors="ignore")
+        for pat in secret_patterns:
+            if pat.search(txt):
+                leaks.append((rel, pat.pattern))
+    assert not leaks, f"Potential secret leaks found in tracked files: {leaks}"
+
+    # Verify $0 defaults: OpenAI dual review disabled in free tier; provider names hidden from users
+    assert medref_ai_engine.is_dual_review_enabled(free_tier_only=True) is False
+    assert medref_ai_engine.sanitize_public_engine_label("gemini-2.5-flash") == "MedReference AI"
+    assert medref_ai_engine.sanitize_public_engine_label("gpt-4o") == "MedReference AI"
+
+
+def test_p12_large_qbank_multi_format_external_fts_restart_and_rbac(tmp_path, monkeypatch):
+    """End-to-end verification on real PostgreSQL 16 + external FTS5 cold-restart survival + RBAC."""
+    monkeypatch.setenv("DB_SSLMODE", "disable")
+    monkeypatch.setenv("DATABASE_URL", PG_TEST_URL)
+    monkeypatch.setattr(medref, "DB_URI", PG_TEST_URL)
+    monkeypatch.setenv("EXTERNAL_FTS_ONLY", "1")
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("LOCAL_STORAGE_DIR", str(tmp_path / "ext_storage"))
+    monkeypatch.setenv("ADMIN_EMAIL", "admin.p12@medref.test")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminP12Pass!123")
+
+    medref.close_db_pool()
+    medref.storage = storage_backend.StorageBackend(backend_override="local")
+    medref.initialize_database()
+
+    # Seed admin + doctor users directly in medref_private
+    with psycopg.connect(PG_TEST_URL, row_factory=dict_row, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM users WHERE email IN ('admin.p12@medref.test', 'doc.p12@medref.test')")
+        conn.execute(
+            "INSERT INTO users(email, password, admin, paid, role) VALUES(%s,%s,1,1,'admin')",
+            ("admin.p12@medref.test", generate_password_hash("AdminP12Pass!123")),
+        )
+        conn.execute(
+            "INSERT INTO users(email, password, admin, paid, role) VALUES(%s,%s,0,0,'doctor')",
+            ("doc.p12@medref.test", generate_password_hash("DocP12Password!1")),
+        )
+
+    c_anon = medref.app.test_client()
+    # 1. RBAC & CSRF: Unauthenticated blocked from admin endpoints; POST without CSRF blocked
+    assert c_anon.get("/api/admin/settings").status_code in (401, 403)
+    assert c_anon.get("/api/admin/users").status_code in (401, 403)
+    assert c_anon.get("/api/admin/storage-stats").status_code in (401, 403)
+    assert c_anon.post("/api/auth", json={"action": "login", "email": "x", "password": "y"}).status_code == 400
+
+    def _login(email: str, password: str):
+        c = medref.app.test_client()
+        html = c.get("/").get_data(as_text=True)
+        m = re.search(r'name="csrf-token"\s+content="([^"]+)"', html)
+        assert m, "Missing csrf-token meta tag on /"
+        csrf = m.group(1)
+        r = c.post(
+            "/api/auth",
+            json={"action": "login", "email": email, "password": password},
+            headers={"X-CSRFToken": csrf},
+        )
+        assert r.status_code == 200, r.get_json()
+        html2 = c.get("/").get_data(as_text=True)
+        m2 = re.search(r'name="csrf-token"\s+content="([^"]+)"', html2)
+        return c, {"X-CSRFToken": m2.group(1) if m2 else csrf}
+
+    # Regular doctor MUST be blocked from admin endpoints
+    c_doc, h_doc = _login("doc.p12@medref.test", "DocP12Password!1")
+    assert c_doc.get("/api/admin/settings").status_code == 403
+    assert c_doc.get("/api/admin/users").status_code == 403
+    assert c_doc.patch("/api/admin/settings", json={"platform_name": "Hacked"}, headers=h_doc).status_code == 403
+
+    # Admin login
+    c_admin, h_admin = _login("admin.p12@medref.test", "AdminP12Pass!123")
+    assert c_admin.get("/api/admin/settings").status_code == 200
+
+    # 2. Large 500-question SQLite QBank import + deduplication check
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM bank_items WHERE stem LIKE 'Arab Board Q%%'")
+        conn.execute("DELETE FROM books WHERE title = 'ADA 2024 DKA Reference Pack'")
+
+    qbank_bytes = _build_large_sqlite_qbank(tmp_path, count=500)
+    r_qb = c_admin.post(
+        "/api/admin/qbank/import",
+        data={
+            "board": "arab_board",
+            "title": "Arab Board 2024 Mega Bank",
+            "file": (io.BytesIO(qbank_bytes), "arab_board_500.sqlite"),
+        },
+        content_type="multipart/form-data",
+        headers=h_admin,
+    )
+    assert r_qb.status_code == 200, r_qb.get_json()
+    qb_res = r_qb.get_json()
+    assert qb_res.get("imported", 0) == 500
+
+    # Re-upload same 500-question SQLite bank -> deduplication MUST skip all 500
+    r_qb_dup = c_admin.post(
+        "/api/admin/qbank/import",
+        data={
+            "board": "arab_board",
+            "title": "Arab Board 2024 Mega Bank",
+            "file": (io.BytesIO(qbank_bytes), "arab_board_500.sqlite"),
+        },
+        content_type="multipart/form-data",
+        headers=h_admin,
+    )
+    assert r_qb_dup.status_code == 200
+    assert r_qb_dup.get_json().get("duplicates_skipped") == 500
+
+    # 3. Multi-format reference upload (ZIP containing JSON + CSV) & External FTS5 cold-restart survival
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "dka_protocol_2024.json",
+            json.dumps({
+                "title": "ADA 2024 DKA Protocol",
+                "page": 1260,
+                "content": "Hold intravenous insulin if serum potassium is below 3.5 mmol/L and administer KCl first.",
+            }),
+        )
+        zf.writestr(
+            "electrolytes.csv",
+            "parameter,threshold,action\npotassium,<3.5 mmol/L,Hold insulin and replete KCl\n",
+        )
+    r_book = c_admin.post(
+        "/api/books",
+        data={
+            "title": "ADA 2024 DKA Reference Pack",
+            "scope": "public",
+            "file": (io.BytesIO(zbuf.getvalue()), "ada_2024_pack.zip"),
+        },
+        content_type="multipart/form-data",
+        headers=h_admin,
+    )
+    assert r_book.status_code == 200, r_book.get_json()
+    book_id = r_book.get_json()["book_id"]
+
+    # External FTS5 snapshot -> wipe local SQLite -> cold-restart restore -> search
+    fts_file = tmp_path / "ext_fts.sqlite"
+    snap_file = tmp_path / "ext_storage" / "fts_snapshot.sqlite.gz"
+    fts = clinical_fts_engine.ExternalReferenceFTSIndex(fts_file)
+    indexed = fts.index_book_chunks(
+        book_id=book_id,
+        scope="public",
+        owner_id=None,
+        title="ADA 2024 DKA Reference Pack",
+        filename="ada_2024_pack.zip",
+        passages=[(1260, "ADA 2024 DKA Protocol", "Hold intravenous insulin if serum potassium is below 3.5 mmol/L and administer KCl first.")],
+    )
+    assert indexed == 1
+    snap_info = fts.save_compressed_snapshot(snapshot_path=snap_file)
+    assert snap_info and snap_info.get("saved") is True
+    assert snap_file.is_file()
+
+    # Simulate cold container restart by wiping local FTS5 file + WAL/SHM
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(fts_file) + suffix)
+        if p.exists():
+            p.unlink()
+    assert not fts_file.exists()
+
+    # Cold-restart restore from external storage
+    fts_restarted = clinical_fts_engine.ExternalReferenceFTSIndex(fts_file)
+    restored = fts_restarted.restore_compressed_snapshot(snapshot_path=snap_file)
+    assert restored is True
+    assert fts_file.exists()
+
+    hits = fts_restarted.search("potassium 3.5 insulin", book_ids=[book_id], limit=5)
+    assert len(hits) >= 1
+    assert any("3.5" in (h.get("body") or h.get("text") or "") for h in hits)
+
+    # 4. Performance & low-bandwidth check
+    r_home = c_anon.get("/", headers={"Accept-Encoding": "gzip"})
+    assert r_home.status_code == 200
+    assert r_home.headers.get("Content-Encoding") == "gzip"
+    assert len(r_home.data) < 25_000, f"Gzipped HTML too large: {len(r_home.data)} bytes"

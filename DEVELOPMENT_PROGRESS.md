@@ -167,3 +167,13 @@ Per Phase 2 instructions, none of the following were modified or started:
   1. Modern Academic Medical UI (`data-ui="modern"`) + 1-click Classic/Modern switcher (`#uiStyleToggle`) + live Admin Announcement Banner (`#platformAnnouncementBar`), zero heavy libraries, gzipped for weak internet.
   2. Live visual & interactive browser testing across Desktop (`1280x800`) & Mobile (`390x844`), Arabic RTL & English LTR, Light & Dark modes (caught and fixed a Dark Mode `#home5Grid` contrast bug via `html[data-ui="modern"] body.dark` and re-verified visually!).
   3. Safe Full Rollback script `scripts/full_rollback_to_c9b89ca.sh` + real PostgreSQL 16 backward data compatibility proof (`77/77` cumulative tests passed).
+
+---
+
+## Phase 12 — Final Release Readiness, E2E Verification & Rollback Drill (2026-12-30)
+- **Branch / Tag:** `release/v2-phase12-rc` / `v2.0.0-rc1` (checkpoint `checkpoint-before-phase12` @ `2f602e6`; Production `rebuild-v0-2` untouched @ `c9b89ca`).
+- **Cumulative Tests:** **79 / 79 passed** (fixed 2 pre-Phase-9 test assertions in `test_app_integration.py` & `test_phase5_p2.py`, added `tests/test_phase12_release_readiness.py` covering secrets scan, `$0` defaults, CSRF/RBAC, 500-question SQLite QBank import + 500-duplicate dedup, ZIP multi-format ingestion, and `EXTERNAL_FTS_ONLY=1` cold-restart persistence).
+- **Multi-Device Browser Verification:** Verified live on Desktop (`1280×800`), Tablet (`768×1024`), and Mobile (`390×844`) — `0` JS console errors, `0` page-level horizontal overflow; polished mobile QBank button wrapping in `static/medref.css`.
+- **PPTX Visual & Clinical Audit:** `MedReferenceAI-DKA-2024-Consensus-Sample.pptx` passed 100% (7 slides, 6 valid embedded images, 0 speaker notes, 0 out-of-bounds shapes, exact 2024 ADA/EASD/JBDS criteria, references on final slide only).
+- **Backup & Full Rollback Drill:** Executed real `pg_dump` on local PG16 (`89 KB`) and executed `scripts/full_rollback_to_c9b89ca.sh --execute --confirm-rollback` + verified `c9b89ca` checkout & compile in isolated clone with zero data loss.
+- **Live External Blockers (Documented Honestly):** Production `SUPABASE_DB_URL`, `GEMINI_API_KEY`, and `HF_TOKEN`/`HF_DATASET_REPO` are not provisioned in this isolated dev VM — live Supabase backup, live Gemini Free quota test, and live HF Space staging deployment require user approval & production/staging secrets.

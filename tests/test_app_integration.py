@@ -1511,8 +1511,9 @@ def test_presentation_multi_selected_references_and_editable_pptx_export(env, mo
 
     cover_text = "\n".join(sh.text for sh in prs.slides[0].shapes if sh.has_text_frame)
     assert "التعامل مع قصور القلب الحاد" in cover_text
-    assert "Davidson Heart Failure Chapter" in cover_text
-    assert "ESC HF Private Guideline" in cover_text
+    # Phase 9 design rule: citations/reference names appear ONLY on the final References slide
+    assert "Davidson Heart Failure Chapter" not in cover_text
+    assert "ESC HF Private Guideline" not in cover_text
 
     slide2_text = "\n".join(sh.text for sh in prs.slides[1].shapes if sh.has_text_frame)
     assert "الأعراض والعلامات والتشخيص" in slide2_text

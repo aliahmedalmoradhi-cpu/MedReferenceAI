@@ -1130,4 +1130,8 @@ html[data-ui="modern"] #bottomNav {
   html[data-ui="modern"] .head-actions { gap: 6px; }
   html[data-ui="modern"] .head-actions button { padding: 6px 10px; font-size: 12px; min-height: 36px; }
   html[data-ui="modern"] main { padding-left: 10px; padding-right: 10px; }
+  html[data-ui="modern"] #banks .bank-actions,
+  html[data-ui="modern"] #banks .btn-row,
+  html[data-ui="modern"] #banks .tabs-bar { flex-wrap: wrap; gap: 6px; }
+  html[data-ui="modern"] #banks button { white-space: nowrap; flex: 1 1 auto; }
 }

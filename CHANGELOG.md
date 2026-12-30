@@ -145,3 +145,10 @@ All notable changes to MedReference AI are documented in this file.
 - **Full Rollback to Original Production (`c9b89ca`):**
   - Added `scripts/full_rollback_to_c9b89ca.sh` (safe dry-run by default) and verified on real PostgreSQL 16 that all Phase 2–11 additive migrations remain 100% backward-compatible with `c9b89ca` queries.
 - **Visual & Interactive Browser Verification:** Verified Desktop (`1280x800`) Light/Dark + Arabic RTL/English LTR, Classic/Modern toggle, and Mobile (`390x844`) zero-overflow responsiveness with `0` JS console errors.
+
+## [Phase 12 — Release Candidate v2.0.0-rc1] - 2026-12-30
+### Added
+- `tests/test_phase12_release_readiness.py`: End-to-end release readiness test suite (git secrets scan, `$0` defaults, CSRF & RBAC enforcement, 500-question SQLite QBank import + deduplication, ZIP multi-format upload, and `EXTERNAL_FTS_ONLY=1` cold-restart snapshot survival).
+### Fixed
+- `static/medref.css`: Prevented mid-word wrapping on mobile (`<=640px`) QBank action button bars.
+- `tests/test_app_integration.py` & `tests/test_phase5_p2.py`: Reconciled 2 legacy assertions with Phase 9 PPTX citation rules and Phases 6–10 API additions (`79/79` cumulative tests passing).

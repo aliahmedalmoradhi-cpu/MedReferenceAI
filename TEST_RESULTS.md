@@ -154,3 +154,10 @@
 - **Live Browser Visual & Interactive Verification (`http://127.0.0.1:8765`):**
   - Desktop `1280x800` Light Arabic RTL + Dark English LTR (`#home5Grid` Dark Mode contrast defect caught, fixed, and visually confirmed crisp `#111d2e` dark cards) + Classic/Modern toggle + Mobile `390x844` Admin Dashboard (`0` horizontal overflow, `0` JS console errors).
 - **Cumulative Tests:** `77 / 77 passed`.
+
+## Phase 12 — Final Release Readiness & Verification (2026-12-30)
+- **Cumulative Suite (`pytest`):** **79 / 79 PASSED** (`77/77` Phases 2–11 + `2/2` Phase 12 E2E readiness tests).
+- **Live Browser Test (`http://127.0.0.1:8765`):** Desktop `1280×800`, Tablet `768×1024`, Mobile `390×844` — `0` JS console errors, `0` page-level horizontal overflow, Classic/Modern toggle & all 5 hubs verified.
+- **PPTX Clinical & Layout Audit (`MedReferenceAI-DKA-2024-Consensus-Sample.pptx`):** 7/7 slides, 6 valid embedded visuals, 0 speaker notes, 0 shape overflow, 2024 ADA/EASD/JBDS criteria & final-slide references verified 100%.
+- **Backup & Rollback Drill:** Local PG16 `pg_dump` (`89 KB`) + live `full_rollback_to_c9b89ca.sh` drill verified `c9b89ca` checkout & compile cleanly.
+- **Not Executed Due to Unset VM Secrets:** Live Supabase production backup (`SUPABASE_DB_URL` unset), live Gemini Free API call (`GEMINI_API_KEY` unset), live HF Private Dataset upload / HF Staging Space (`HF_TOKEN` unset).
