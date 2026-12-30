@@ -340,3 +340,76 @@ def test_p12_board_parts_summary_and_arab_board_migration(monkeypatch):
         conn.execute("SET search_path TO medref_private")
         conn.execute("DELETE FROM bank_items WHERE bank IN ('البورد العربي 2024', 'Yemen P1 2025', 'UWorld Internal')")
         conn.execute("DELETE FROM users WHERE email='admin.parts@medref.test'")
+
+
+def test_p12_safe_error_logging_and_db_runtime_resilience(monkeypatch, caplog):
+    """Verify safe secret redaction in error logs, 503 on DB unavailable, and non-masking of SQL errors."""
+    import logging
+    import psycopg
+    import app as medref
+
+    # 1. Secret redaction in _sanitize_error_text
+    monkeypatch.setenv("DB_PASSWORD", "SuperSecretDbPass99!")
+    raw_msg = (
+        "connect failed postgresql://user:MyPass123@db.host:5432/postgres "
+        "token=abc12345 hf_abcdefghijklmnopqrstuvwxyz123456 "
+        "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig DB=SuperSecretDbPass99!"
+    )
+    sanitized = medref._sanitize_error_text(raw_msg)
+    assert "MyPass123" not in sanitized
+    assert "SuperSecretDbPass99!" not in sanitized
+    assert "hf_abcdefghijklmnopqrstuvwxyz123456" not in sanitized
+    assert "eyJhbGciOiJIUzI1NiJ9" not in sanitized
+    assert "postgresql://[REDACTED]@db.host:5432/postgres" in sanitized
+    assert "[REDACTED_TOKEN]" in sanitized
+    assert "Bearer [REDACTED]" in sanitized
+
+    # 2. DatabaseUnavailableError returns 503 with error_id and safe log
+    assert issubclass(medref.DatabaseUnavailableError, RuntimeError)
+    with medref.app.test_request_context("/api/test-db-down", method="GET"):
+        with caplog.at_level(logging.ERROR, logger=medref.app.logger.name):
+            resp, code = medref.handle_db_unavailable_error(
+                medref.DatabaseUnavailableError("Database unavailable. Check the pooler URI and password.")
+            )
+    assert code == 503
+    body = resp.get_json()
+    assert body.get("error_id")
+    assert "temporarily unavailable" in body["error"].lower()
+
+    # 3. handle_unexpected_error logs error_id, method, path, type, origin without leaking secrets
+    caplog.clear()
+    with medref.app.test_request_context("/api/test-boom", method="POST"):
+        with caplog.at_level(logging.ERROR, logger=medref.app.logger.name):
+            try:
+                raise RuntimeError("boom postgresql://admin:TopSecret99@host/db")
+            except RuntimeError as exc:
+                resp, code = medref.handle_unexpected_error(exc)
+    assert code == 500
+    body = resp.get_json()
+    assert body.get("error_id")
+    assert body["error"] == "Unexpected server error. Check application logs."
+    log_text = "\n".join(r.getMessage() for r in caplog.records)
+    assert body["error_id"] in log_text
+    assert "POST /api/test-boom" in log_text
+    assert "RuntimeError" in log_text
+    assert "TopSecret99" not in log_text
+    assert "postgresql://[REDACTED]@host/db" in log_text
+
+    # 4. db() must NOT disguise route-level psycopg.Error as DatabaseUnavailableError
+    class _FakeConn:
+        def execute(self, sql, *args, **kwargs):
+            return None
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    class _FakePool:
+        def connection(self, timeout=15.0):
+            return _FakeConn()
+
+    monkeypatch.setattr(medref, "_get_db_pool", lambda: _FakePool())
+    with pytest.raises(psycopg.DataError):
+        with medref.db() as _conn:
+            raise psycopg.DataError("invalid input syntax for type integer")
+
