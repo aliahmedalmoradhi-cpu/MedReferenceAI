@@ -413,3 +413,82 @@ def test_p12_safe_error_logging_and_db_runtime_resilience(monkeypatch, caplog):
         with medref.db() as _conn:
             raise psycopg.DataError("invalid input syntax for type integer")
 
+
+def test_p12_exam_import_handles_duplicate_uid_across_pages(monkeypatch):
+    """Real PG16 regression test: duplicate questions on different pages or re-uploads must not raise bank_uid UniqueViolation."""
+    import io
+    import json
+    import re
+    import psycopg
+    import app as medref
+
+    PG_TEST_URL = "postgresql://medref_test:medref_test_pw@127.0.0.1:5432/medref_drill_src"
+    monkeypatch.setenv("DB_SSLMODE", "disable")
+    monkeypatch.setenv("ADMIN_EMAIL", "admin.dup@medref.test")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminDupPass!123")
+    medref.close_db_pool()
+    monkeypatch.setattr(medref, "DB_URI", PG_TEST_URL)
+    medref.initialize_database()
+
+    c = medref.app.test_client()
+    html = c.get("/").get_data(as_text=True)
+    csrf = re.search(r'name="csrf-token"\s+content="([^"]+)"', html).group(1)
+    assert c.post(
+        "/api/auth",
+        json={"action": "login", "email": "admin.dup@medref.test", "password": "AdminDupPass!123"},
+        headers={"X-CSRFToken": csrf},
+    ).status_code == 200
+    html2 = c.get("/").get_data(as_text=True)
+    csrf2 = re.search(r'name="csrf-token"\s+content="([^"]+)"', html2).group(1)
+
+    bank_label = "Arab Board DupTest 2016"
+    # Upload 1: same stem/choices repeated on page 1 and page 2 inside one JSON file
+    payload1 = json.dumps([
+        {"page": 1, "stem": "A 55yo man with acute chest pain and ST elevation in V1-V4.", "choices": ["PCI", "Discharge"], "answer": "A", "note": "v1"},
+        {"page": 2, "stem": "A 55yo man with acute chest pain and ST elevation in V1-V4.", "choices": ["PCI", "Discharge"], "answer": "A", "note": "v1-dup"},
+    ]).encode("utf-8")
+    r1 = c.post(
+        "/api/exams/import",
+        data={
+            "category": "arab_board",
+            "exam_part": "part2",
+            "exam_year": "2016",
+            "system_name": "auto",
+            "bank": bank_label,
+            "files": [(io.BytesIO(payload1), "Arab_Board_2016_reviewed.json")],
+        },
+        content_type="multipart/form-data",
+        headers={"X-CSRFToken": csrf2},
+    )
+    assert r1.status_code == 200, r1.get_json()
+    b1 = r1.get_json()
+    assert b1["imported"] == 1
+    assert b1["skipped"] == 1
+
+    # Upload 2: re-upload same question on a different page (page 9) -> triggers bank_uid conflict fallback update
+    payload2 = json.dumps([
+        {"page": 9, "stem": "A 55yo man with acute chest pain and ST elevation in V1-V4.", "choices": ["PCI", "Discharge"], "answer": "A", "note": "v2-updated"},
+    ]).encode("utf-8")
+    r2 = c.post(
+        "/api/exams/import",
+        data={
+            "category": "arab_board",
+            "exam_part": "part2",
+            "exam_year": "2016",
+            "system_name": "auto",
+            "bank": bank_label,
+            "files": [(io.BytesIO(payload2), "Arab_Board_2016_reviewed.json")],
+        },
+        content_type="multipart/form-data",
+        headers={"X-CSRFToken": csrf2},
+    )
+    assert r2.status_code == 200, r2.get_json()
+    assert r2.get_json()["imported"] == 1
+
+    # Cleanup
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM bank_items WHERE bank=%s", (bank_label,))
+        conn.execute("DELETE FROM users WHERE email='admin.dup@medref.test'")
+
+
