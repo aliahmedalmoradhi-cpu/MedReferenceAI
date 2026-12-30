@@ -492,3 +492,79 @@ def test_p12_exam_import_handles_duplicate_uid_across_pages(monkeypatch):
         conn.execute("DELETE FROM users WHERE email='admin.dup@medref.test'")
 
 
+def test_p12_admin_delete_bank_and_year_with_rbac(monkeypatch):
+    """Verify admin-only /api/admin/exams/delete-bank deletes banks and board years safely and blocks non-admins."""
+    import io
+    import json
+    import re
+    import psycopg
+    from werkzeug.security import generate_password_hash
+    import app as medref
+
+    PG_TEST_URL = "postgresql://medref_test:medref_test_pw@127.0.0.1:5432/medref_drill_src"
+    monkeypatch.setenv("DB_SSLMODE", "disable")
+    monkeypatch.setenv("ADMIN_EMAIL", "admin.del@medref.test")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminDelPass!123")
+    medref.close_db_pool()
+    monkeypatch.setattr(medref, "DB_URI", PG_TEST_URL)
+    medref.initialize_database()
+
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute(
+            "INSERT INTO users(email,password,admin,paid) VALUES(%s,%s,0,1) ON CONFLICT(email) DO NOTHING",
+            ("user.del@medref.test", generate_password_hash("UserDelPass!123")),
+        )
+
+    def _login(email, pw):
+        cl = medref.app.test_client()
+        h1 = cl.get("/").get_data(as_text=True)
+        c1 = re.search(r'name="csrf-token"\s+content="([^"]+)"', h1).group(1)
+        assert cl.post("/api/auth", json={"action": "login", "email": email, "password": pw}, headers={"X-CSRFToken": c1}).status_code == 200
+        h2 = cl.get("/").get_data(as_text=True)
+        c2 = re.search(r'name="csrf-token"\s+content="([^"]+)"', h2).group(1)
+        return cl, {"X-CSRFToken": c2}
+
+    c_admin, h_admin = _login("admin.del@medref.test", "AdminDelPass!123")
+    c_user, h_user = _login("user.del@medref.test", "UserDelPass!123")
+
+    # Seed one Question Bank and one Arab Board Part 2 year
+    q_payload = json.dumps([
+        {"stem": "Delete test Q1 hypertension first-line drug?", "choices": ["ACEi", "Digoxin"], "answer": "A"},
+    ]).encode("utf-8")
+    assert c_admin.post(
+        "/api/exams/import",
+        data={"category": "bank", "bank": "TempBankToDelete", "files": [(io.BytesIO(q_payload), "b.json")]},
+        content_type="multipart/form-data",
+        headers=h_admin,
+    ).status_code == 200
+    assert c_admin.post(
+        "/api/exams/import",
+        data={"category": "arab_board", "exam_part": "part2", "exam_year": "2015", "bank": "TempArab2015", "files": [(io.BytesIO(q_payload), "a.json")]},
+        content_type="multipart/form-data",
+        headers=h_admin,
+    ).status_code == 200
+
+    # Non-admin must be blocked (403)
+    assert c_user.post("/api/admin/exams/delete-bank", json={"category": "bank", "bank": "TempBankToDelete"}, headers=h_user).status_code == 403
+
+    # Empty target must be rejected (400)
+    assert c_admin.post("/api/admin/exams/delete-bank", json={"category": "bank"}, headers=h_admin).status_code == 400
+
+    # Admin deletes Question Bank
+    r_del_bank = c_admin.post("/api/admin/exams/delete-bank", json={"category": "bank", "bank": "TempBankToDelete"}, headers=h_admin)
+    assert r_del_bank.status_code == 200, r_del_bank.get_json()
+    assert r_del_bank.get_json()["deleted"] == 1
+
+    # Admin deletes Arab Board Part 2 year 2015
+    r_del_yr = c_admin.post("/api/admin/exams/delete-bank", json={"category": "arab_board", "exam_part": "part2", "exam_year": 2015}, headers=h_admin)
+    assert r_del_yr.status_code == 200, r_del_yr.get_json()
+    assert r_del_yr.get_json()["deleted"] == 1
+
+    # Cleanup test users
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM users WHERE email IN ('admin.del@medref.test', 'user.del@medref.test')")
+
+
+

@@ -1252,6 +1252,12 @@ body.dark .qb-count-pill { background: rgba(45, 212, 191, 0.16); color: #5eead4;
 /* per-section add-files buttons */
 .qb-card-wrap{display:flex;flex-direction:column;gap:6px}
 .qb-card-wrap .qb-item-card{width:100%}
+.qb-card-actions{display:flex;gap:6px;width:100%}
+.qb-card-actions > button{flex:1 1 0;min-width:0;white-space:nowrap}
 .qb-add-files-btn{font-size:13px;padding:6px 10px;min-height:0}
+.qb-delete-btn{font-size:13px;padding:6px 10px;min-height:0;color:#b91c1c;border-color:rgba(185,28,28,.35)}
+.qb-delete-btn:hover{background:rgba(185,28,28,.08);border-color:#b91c1c}
 .qb-parts-grid .qb-add-files-btn{align-self:start}
 body.dark .qb-add-files-btn{color:#e5e7eb}
+body.dark .qb-delete-btn{color:#fca5a5;border-color:rgba(248,113,113,.4)}
+body.dark .qb-delete-btn:hover{background:rgba(248,113,113,.15)}

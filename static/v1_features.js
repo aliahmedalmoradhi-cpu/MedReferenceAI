@@ -1019,11 +1019,47 @@
     b.onclick = (e) => { e.stopPropagation(); openUploadFor(ctx, returnFn); };
     return b;
   }
+  function _deleteCardBtn(ctx, returnFn) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary qb-delete-btn";
+    b.textContent = tr("🗑 حذف", "🗑 Delete");
+    b.onclick = A().run(async (e) => {
+      e.stopPropagation();
+      const targetName = ctx.bank
+        || (ctx.year ? `${_boardLabel(ctx.category)} · ${_partLabel(ctx.part)} · ${tr("سنة ", "Year ")}${ctx.year}` : "")
+        || (ctx.system ? `${_boardLabel(ctx.category)} · ${_partLabel(ctx.part)} · ${ctx.system}` : "");
+      if (!targetName) return;
+      const msg = tr(
+        `هل أنت متأكد من حذف «${targetName}» وجميع أسئلته نهائياً؟ لا يمكن التراجع عن هذه العملية.`,
+        `Are you sure you want to permanently delete "${targetName}" and all its questions? This cannot be undone.`,
+      );
+      if (!window.confirm(msg)) return;
+      b.disabled = true;
+      try {
+        await A().api("/api/admin/exams/delete-bank", "POST", {
+          category: ctx.category || examCategory,
+          exam_part: ctx.category === "bank" ? "" : (ctx.part || examPart || ""),
+          exam_year: ctx.year || "",
+          system_name: ctx.system || "",
+          bank: ctx.bank || "",
+        });
+        await refreshQBankSummary();
+        if (returnFn) await returnFn();
+      } finally {
+        b.disabled = false;
+      }
+    });
+    return b;
+  }
   function _wrapCard(card, ctx, returnFn) {
     if (!_isAdminUser()) return card;
     const w = document.createElement("div");
     w.className = "qb-card-wrap";
-    w.append(card, _addFilesBtn(ctx, returnFn));
+    const actions = document.createElement("div");
+    actions.className = "qb-card-actions";
+    actions.append(_addFilesBtn(ctx, returnFn), _deleteCardBtn(ctx, returnFn));
+    w.append(card, actions);
     return w;
   }
 
