@@ -163,11 +163,27 @@
   <div class="qb-nav-bar">
     <button type="button" class="secondary qb-back-btn" id="qbBackFromDetail" data-ar="← رجوع للأجزاء" data-en="← Back to Parts">← رجوع للأجزاء</button>
     <h2 id="qbDetailTitle">البورد العربي · Part 2</h2>
-    <button type="button" class="secondary hidden" id="qbDetailAdminImport" data-ar="+ رفع أسئلة هنا" data-en="+ Upload here">+ رفع أسئلة هنا</button>
+    <button type="button" class="hidden" id="qbDetailAdminImport" data-ar="＋ إضافة نماذج" data-en="＋ Add Models">＋ إضافة نماذج</button>
   </div>
   <div class="sub-tabs" style="margin-bottom:14px">
     <button type="button" id="examByYear" data-ar="حسب السنوات" data-en="By Years">حسب السنوات</button>
     <button type="button" id="examBySystem" class="secondary" data-ar="حسب المواضيع" data-en="By Topics">حسب المواضيع</button>
+  </div>
+  <div id="qbDetailInlineAdd" class="card hidden" style="margin-bottom:14px;padding:14px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <strong id="qbDetailInlineAddTitle" data-ar="إضافة نماذج بكل الصيغ المتاحة" data-en="Add Models (All Supported Formats)">إضافة نماذج بكل الصيغ المتاحة</strong>
+      <button type="button" class="secondary" id="qbDetailInlineAddClose" style="padding:4px 10px" data-ar="إغلاق" data-en="Close">إغلاق</button>
+    </div>
+    <form id="qbDetailInlineForm" class="stack">
+      <div class="clinical-grid">
+        <div class="field" id="qbInlineYearWrap"><label for="qbInlineYear" data-ar="السنة (مثال: 2026)" data-en="Year (e.g. 2026)">السنة (مثال: 2026)</label><input id="qbInlineYear" type="number" min="1995" max="2040" placeholder="2026"></div>
+        <div class="field" id="qbInlineSystemWrap"><label for="qbInlineSystem" data-ar="الموضوع / السيستم" data-en="Topic / System">الموضوع / السيستم</label><select id="qbInlineSystem"><option value="auto" data-ar="توزيع تلقائي على السيستمات" data-en="Auto-classify across systems">توزيع تلقائي على السيستمات</option><option value="Cardiology">القلب (Cardiology)</option><option value="Nephrology">الكلى (Nephrology)</option><option value="Hematology">الدم (Hematology)</option><option value="Pulmonology">الصدرية (Pulmonology)</option><option value="Gastroenterology">الهضمي والكبد (GI)</option><option value="Endocrinology">الغدد والسكري (Endocrinology)</option><option value="Neurology">الأعصاب (Neurology)</option><option value="Rheumatology">الروماتيزم (Rheumatology)</option><option value="Infectious Disease">المعدية (Infectious Disease)</option><option value="Dermatology">الجلدية (Dermatology)</option><option value="Critical Care & Emergency">العناية والطوارئ (Critical Care)</option><option value="General Internal Medicine">الباطنة العامة (General Medicine)</option></select></div>
+        <div class="field"><label for="qbInlineBankName" data-ar="اسم النموذج (اختياري)" data-en="Model / Exam Title (optional)">اسم النموذج (اختياري)</label><input id="qbInlineBankName" maxlength="140" placeholder="نموذج 2026 / دورة أكتوبر"></div>
+      </div>
+      <div class="field"><label for="qbInlineFiles" data-ar="ملفات النماذج (JSON, JSONL, JSONL.GZ, PDF, صور PNG/JPG/WEBP — حتى 15 ملفاً)" data-en="Model files (JSON, JSONL, JSONL.GZ, PDF, PNG/JPG/WEBP — up to 15 files)">ملفات النماذج (JSON, JSONL, JSONL.GZ, PDF, صور PNG/JPG/WEBP — حتى 15 ملفاً)</label><input id="qbInlineFiles" type="file" multiple accept=".json,.jsonl,.gz,.pdf,.png,.jpg,.jpeg,.webp,application/json,application/pdf,image/png,image/jpeg,image/webp" required></div>
+      <button type="submit" id="qbInlineSubmitBtn" data-ar="رفع وإضافة النموذج هنا" data-en="Upload &amp; Add Model Here">رفع وإضافة النموذج هنا</button>
+    </form>
+    <div id="qbInlineStatus" aria-live="polite" style="margin-top:8px"></div>
   </div>
   <div id="examFilterChips" class="qb-items-grid"></div>
 </div>
@@ -177,6 +193,7 @@
   <div class="qb-nav-bar">
     <button type="button" class="secondary qb-back-btn" id="qbBackFromBanks" data-ar="← رجوع للبنوك" data-en="← Back">← رجوع للبنوك</button>
     <h2 data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</h2>
+    <button type="button" class="hidden" id="qbBanksAdminImport" data-ar="＋ إضافة بنك / نماذج" data-en="＋ Add Bank / Models">＋ إضافة بنك / نماذج</button>
   </div>
   <div id="qbankBanksCards" class="qb-items-grid"></div>
 </div>

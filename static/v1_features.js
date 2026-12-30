@@ -1083,7 +1083,6 @@
         "No questions in this part yet. Admins can upload or move a bank here.",
       );
       grid.append(empty);
-      return;
     }
 
     list.forEach((entry) => {
@@ -1107,10 +1106,40 @@
       });
       grid.append(card);
     });
+
+    if (_isAdminUser()) {
+      const addCard = document.createElement("button");
+      addCard.type = "button";
+      addCard.className = "qb-item-card qb-add-bank-card";
+      const plus = document.createElement("span");
+      plus.style.fontSize = "28px";
+      plus.textContent = "＋";
+      const lbl = document.createElement("strong");
+      lbl.textContent = tr("إضافة نماذج", "Add Models");
+      const sub = document.createElement("small");
+      sub.className = "muted";
+      sub.textContent = tr("JSON / JSONL.GZ / PDF / صور", "JSON / JSONL.GZ / PDF / Images");
+      addCard.append(plus, lbl, sub);
+      addCard.onclick = () => {
+        if ($("qbDetailInlineAdd")) {
+          $("qbDetailInlineAdd").classList.remove("hidden");
+          $("qbDetailInlineAdd").scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      };
+      grid.append(addCard);
+    }
+
+    if ($("qbDetailInlineAddTitle")) {
+      const modeLbl = examViewMode === "year" ? tr("حسب السنوات", "By Years") : tr("حسب المواضيع", "By Topics");
+      $("qbDetailInlineAddTitle").textContent = `${tr("إضافة نماذج", "Add Models")} · ${_boardLabel(examCategory)} · ${_partLabel(examPart)} · ${modeLbl}`;
+    }
   }
 
   async function openQuestionBanksGrid() {
     examCategory = "bank";
+    if ($("qbBanksAdminImport")) {
+      $("qbBanksAdminImport").classList.toggle("hidden", !_isAdminUser());
+    }
     const sum = await refreshQBankSummary();
     const banks = (sum.bank && sum.bank.banks) || [];
     const grid = $("qbankBanksCards");
@@ -1203,13 +1232,54 @@
       btn.onclick = A().run(() => openQBankRoot());
     });
 
-    // Detail Admin quick upload
+    // Detail Admin quick upload (inline inside current Board/Part/Mode)
     if ($("qbDetailAdminImport")) {
       $("qbDetailAdminImport").onclick = () => {
-        if ($("impCategory")) $("impCategory").value = examCategory;
-        if ($("impPart")) $("impPart").value = examPart;
+        if ($("qbDetailInlineAdd")) {
+          $("qbDetailInlineAdd").classList.toggle("hidden");
+        }
+      };
+    }
+    if ($("qbDetailInlineAddClose")) {
+      $("qbDetailInlineAddClose").onclick = () => {
+        if ($("qbDetailInlineAdd")) $("qbDetailInlineAdd").classList.add("hidden");
+      };
+    }
+    if ($("qbBanksAdminImport")) {
+      $("qbBanksAdminImport").onclick = () => {
+        if ($("impCategory")) $("impCategory").value = "bank";
+        if ($("impPart")) $("impPart").value = "";
         showQBankPage("smartExamImportPanel");
       };
+    }
+    if ($("qbDetailInlineForm")) {
+      $("qbDetailInlineForm").onsubmit = A().run(async () => {
+        const files = Array.from($("qbInlineFiles").files || []);
+        if (!files.length) throw Error(tr("اختر ملفاً واحداً على الأقل.", "Select at least one file."));
+        const btn = $("qbInlineSubmitBtn");
+        btn.disabled = true;
+        $("qbInlineStatus").textContent = tr("جارٍ رفع وتصنيف النموذج...", "Uploading & classifying model...");
+        try {
+          const fd = new FormData();
+          fd.append("category", examCategory);
+          fd.append("exam_part", examPart);
+          fd.append("exam_year", ($("qbInlineYear")?.value || "").trim());
+          fd.append("system_name", $("qbInlineSystem")?.value || "auto");
+          fd.append("bank", ($("qbInlineBankName")?.value || "").trim());
+          for (const f of files) fd.append("files", f);
+          const res = await A().api("/api/exams/import", "POST", fd);
+          const breakdown = Object.entries(res.by_system || {}).map(([k, v]) => `${k}: ${v}`).join(" · ");
+          $("qbInlineStatus").textContent = tr(
+            `✓ تم استيراد ${res.imported} سؤالاً بنجاح (تم تخطي ${res.skipped}). التوزيع: ${breakdown}`,
+            `✓ Imported ${res.imported} question(s) (skipped ${res.skipped}). Breakdown: ${breakdown}`,
+          );
+          $("qbDetailInlineForm").reset();
+          await refreshQBankSummary();
+          await openBoardPartDetail(examCategory, examPart, examViewMode);
+        } finally {
+          btn.disabled = false;
+        }
+      });
     }
 
     // Legacy tab buttons (kept functional)
