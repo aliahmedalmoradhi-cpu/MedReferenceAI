@@ -640,8 +640,20 @@
   }
   window.onpopstate = route;
   function renderLibraryLists() {
-    const priv = books.filter((b) => b.scope === "private");
-    const pub = books.filter((b) => b.scope !== "private");
+    const q = ($("libSearch")?.value || "").trim().toLowerCase();
+    const kindF = ($("libKindFilter")?.value || "").trim().toLowerCase();
+    const favOnly = !!$("libFavOnly")?.checked;
+    const matchFilter = (b) => {
+      if (favOnly && !b.is_favorite) return false;
+      if (kindF && String(b.content_kind || "reference").toLowerCase() !== kindF) return false;
+      if (q) {
+        const hay = `${b.title || ""} ${b.filename || ""} ${b.collection_name || ""} ${b.specialty || ""} ${b.content_kind || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    };
+    const priv = books.filter((b) => b.scope === "private" && matchFilter(b));
+    const pub = books.filter((b) => b.scope !== "private" && matchFilter(b));
     const fill = (targetId, list, emptyText) => {
       const box = $(targetId);
       box.replaceChildren();
@@ -658,18 +670,31 @@
         const meta = document.createElement("div");
         meta.className = "doc-meta";
         const title = document.createElement("strong");
-        title.textContent = b.title;
+        title.textContent = (b.is_favorite ? "★ " : "") + b.title;
         const details = document.createElement("small");
         const tags = [
           (b.file_type || "pdf").toUpperCase(),
+          b.specialty && b.specialty !== "General" ? b.specialty : "",
+          b.content_kind && b.content_kind !== "reference" ? b.content_kind : "",
           b.pages + " " + tr("صفحة/مقطع", "p./sec."),
           b.ocr_pages ? "OCR (" + b.ocr_pages + ")" : "",
-          b.stored_in_gcs ? "GCS" : "",
         ].filter(Boolean);
         details.textContent = (b.filename && b.filename !== b.title ? b.filename + " · " : "") + tags.join(" · ");
         meta.append(title, details);
         const actions = document.createElement("div");
         actions.className = "doc-actions";
+        const favBtn = document.createElement("button");
+        favBtn.type = "button";
+        favBtn.className = "secondary";
+        favBtn.textContent = b.is_favorite ? "★" : "☆";
+        favBtn.title = tr("المفضلة", "Favorite");
+        favBtn.onclick = run(async () => {
+          const method = b.is_favorite ? "DELETE" : "POST";
+          await api(`/api/books/${b.id}/favorite`, method, {});
+          b.is_favorite = !b.is_favorite;
+          renderLibraryLists();
+        });
+        actions.append(favBtn);
         const useBtn = document.createElement("button");
         useBtn.type = "button";
         useBtn.className = "secondary";
@@ -702,6 +727,9 @@
     fill("privateDocs", priv, tr("لا توجد ملفات في مكتبتك الخاصة بعد. ارفع ملفاً أعلاه.", "No private files yet. Upload a file above."));
     fill("publicDocs", pub, tr("لا توجد مراجع في المكتبة الطبية العامة بعد.", "No public medical references yet."));
   }
+  if ($("libSearch")) $("libSearch").oninput = renderLibraryLists;
+  if ($("libKindFilter")) $("libKindFilter").onchange = renderLibraryLists;
+  if ($("libFavOnly")) $("libFavOnly").onchange = renderLibraryLists;
   function renderUsersList() {
     const box = $("usersList");
     const q = ($("userSearch").value || "").trim().toLowerCase();

@@ -220,7 +220,7 @@ def retrieve(conn, book, question, mode, board=False, bounds=None, tag="", vecto
     if not pool and "external_fts" in globals() and external_fts.enabled:
         ext_hits = external_fts.search(question, book_ids=[bid], bounds=bounds, limit=limit)
         if not ext_hits:
-            if external_fts.ensure_hydrated_from_db(conn) > 0:
+            if external_fts.ensure_hydrated(storage_backend=storage, pg_conn=conn) > 0:
                 ext_hits = external_fts.search(question, book_ids=[bid], bounds=bounds, limit=limit)
         if ext_hits:
             return ext_hits[:limit]
@@ -610,6 +610,15 @@ def initialize_database():
             ALTER TABLE chunks ADD COLUMN IF NOT EXISTS section_label text NOT NULL DEFAULT '';
             CREATE INDEX IF NOT EXISTS chunks_book_page_idx ON chunks(book, page);
             CREATE INDEX IF NOT EXISTS usage_day_idx ON usage(day);
+            ALTER TABLE books
+              ADD COLUMN IF NOT EXISTS content_kind text NOT NULL DEFAULT 'reference',
+              ADD COLUMN IF NOT EXISTS specialty text NOT NULL DEFAULT 'General';
+            CREATE INDEX IF NOT EXISTS books_kind_spec_idx ON books(content_kind, specialty);
+            CREATE TABLE IF NOT EXISTS book_favorites(
+              user_id bigint REFERENCES users(id) ON DELETE CASCADE,
+              book_id bigint REFERENCES books(id) ON DELETE CASCADE,
+              created_at bigint NOT NULL DEFAULT 0,
+              PRIMARY KEY(user_id, book_id));
             CREATE TABLE IF NOT EXISTS ai_usage_daily(
               day date NOT NULL,
               provider text NOT NULL,
@@ -966,7 +975,21 @@ def list_accessible_books(conn, user_row, scope_filter: str = "all"):
             "OR (scope='private' AND owner_id=%s) ORDER BY (scope='private') DESC, lower(title)",
             (user_row["id"],),
         ).fetchall()
-    return [r for r in rows if not r.get("deleted_at")]
+    active = [r for r in rows if not r.get("deleted_at")]
+    if active:
+        try:
+            meta_rows = conn.execute(
+                "SELECT id, COALESCE(content_kind,'reference') AS content_kind, COALESCE(specialty,'General') AS specialty FROM books WHERE COALESCE(deleted_at,0)=0"
+            ).fetchall()
+            meta_map = {int(m["id"]): m for m in meta_rows}
+            for r in active:
+                m = meta_map.get(int(r["id"]))
+                if m:
+                    r["content_kind"] = m["content_kind"]
+                    r["specialty"] = m["specialty"]
+        except Exception:
+            pass
+    return active
 
 
 def get_accessible_book(conn, user_row, book_id: int):
@@ -2315,14 +2338,44 @@ def list_books(user_row):
     scope_filter = (request.args.get("scope") or "all").strip().lower()
     if scope_filter not in {"all", "public", "private"}:
         return jsonify(error="Invalid library scope"), 400
+    q_filter = (request.args.get("q") or "").strip().lower()
+    kind_filter = (request.args.get("content_kind") or "").strip().lower()
+    spec_filter = (request.args.get("specialty") or "").strip().lower()
+    fav_only = (request.args.get("favorites") or "").strip().lower() in {"1", "true", "yes"}
+
+    fav_ids: set[int] = set()
     with db() as conn:
         books = list_accessible_books(conn, user_row, scope_filter)
+        try:
+            fav_rows = conn.execute(
+                "SELECT book_id FROM book_favorites WHERE user_id=%s",
+                (user_row["id"],),
+            ).fetchall()
+            fav_ids = {int(r["book_id"]) for r in fav_rows}
+        except Exception:
+            fav_ids = set()
+
     out = []
     for row in books:
+        bid = int(row["id"])
+        is_fav = bid in fav_ids
+        ckind = str(row.get("content_kind") or "reference")
+        spec = str(row.get("specialty") or "General")
+        col_name = infer_collection_name(row["title"], row["filename"], row.get("collection_name") or "")
+        if fav_only and not is_fav:
+            continue
+        if kind_filter and ckind.lower() != kind_filter:
+            continue
+        if spec_filter and spec.lower() != spec_filter:
+            continue
+        if q_filter:
+            hay = f"{row['title']} {row['filename']} {col_name} {spec} {ckind}".lower()
+            if q_filter not in hay:
+                continue
         manageable = can_manage_book(user_row, row)
         out.append(
             {
-                "id": row["id"],
+                "id": bid,
                 "title": row["title"],
                 "pages": row["pages"],
                 "scope": row["scope"],
@@ -2335,10 +2388,112 @@ def list_books(user_row):
                 "processing_mode": row["processing_mode"],
                 "ocr_pages": row["ocr_pages"],
                 "stored_in_gcs": bool(row.get("gcs_uri")),
-                "collection_name": infer_collection_name(row["title"], row["filename"], row.get("collection_name") or ""),
+                "collection_name": col_name,
+                "content_kind": ckind,
+                "specialty": spec,
+                "is_favorite": is_fav,
             }
         )
     return jsonify(out)
+
+
+@app.route("/api/books/<int:book_id>/favorite", methods=["POST", "DELETE"])
+@require_auth()
+def toggle_book_favorite(user_row, book_id: int):
+    """Per-user private favorite toggle with strict access isolation."""
+    with db() as conn:
+        book = get_accessible_book(conn, user_row, book_id)
+        if not book:
+            return jsonify(error="Reference not found / المرجع غير موجود أو لا تملك صلاحية الوصول إليه"), 404
+        if request.method == "POST":
+            conn.execute(
+                "INSERT INTO book_favorites(user_id, book_id, created_at) VALUES(%s,%s,%s) ON CONFLICT(user_id, book_id) DO NOTHING",
+                (user_row["id"], book_id, int(time.time())),
+            )
+            return jsonify(ok=True, book_id=book_id, is_favorite=True)
+        conn.execute(
+            "DELETE FROM book_favorites WHERE user_id=%s AND book_id=%s",
+            (user_row["id"], book_id),
+        )
+        return jsonify(ok=True, book_id=book_id, is_favorite=False)
+
+
+@app.get("/api/books/<int:book_id>/chapters")
+@require_auth()
+def get_book_chapters(user_row, book_id: int):
+    """Return structured chapter/section outline with page ranges (works with both PG chunks & EXTERNAL_FTS_ONLY=1)."""
+    with db() as conn:
+        book = get_accessible_book(conn, user_row, book_id)
+        if not book:
+            return jsonify(error="Reference not found / المرجع غير موجود"), 404
+        rows = conn.execute(
+            "SELECT page, COALESCE(section_label, '') AS section_label FROM chunks WHERE book=%s ORDER BY page ASC, id ASC",
+            (book_id,),
+        ).fetchall()
+    chapters: list[dict] = []
+    if rows:
+        for r in rows:
+            lbl = (r["section_label"] or f"Page {r['page']}").strip()[:110]
+            pg = int(r["page"] or 1)
+            if chapters and chapters[-1]["label"] == lbl:
+                chapters[-1]["end_page"] = max(chapters[-1]["end_page"], pg)
+                chapters[-1]["chunks"] += 1
+            else:
+                if len(chapters) >= 80:
+                    break
+                chapters.append({"index": len(chapters) + 1, "label": lbl, "start_page": pg, "end_page": pg, "chunks": 1})
+    elif external_fts.enabled:
+        with db() as conn:
+            external_fts.ensure_hydrated(storage_backend=storage, pg_conn=conn)
+        chapters = external_fts.list_book_chapters(book_id)
+    return jsonify(book_id=book_id, title=book["title"], pages=book["pages"], chapters=chapters)
+
+
+@app.get("/api/books/<int:book_id>/passage")
+@require_auth()
+def view_book_passage(user_row, book_id: int):
+    """Source Viewer: return exact indexed page/section text without auto-saving summaries or page images."""
+    raw_page = (request.args.get("page") or "1").strip()
+    if not raw_page.isdecimal() or not 1 <= int(raw_page) <= 100000:
+        return jsonify(error="Invalid page number / رقم صفحة غير صالح"), 400
+    page_num = int(raw_page)
+    with db() as conn:
+        book = get_accessible_book(conn, user_row, book_id)
+        if not book:
+            return jsonify(error="Reference not found / المرجع غير موجود أو لا تملك صلاحية الوصول إليه"), 404
+        rows = conn.execute(
+            "SELECT id, page, COALESCE(section_label, '') AS section_label, body FROM chunks WHERE book=%s AND page=%s ORDER BY id ASC LIMIT 20",
+            (book_id, page_num),
+        ).fetchall()
+    passages = [
+        {
+            "id": int(r["id"]),
+            "page": int(r["page"]),
+            "section": r["section_label"] or f"Page {r['page']}",
+            "body": r["body"],
+        }
+        for r in rows
+    ]
+    if not passages and external_fts.enabled:
+        with db() as conn:
+            external_fts.ensure_hydrated(storage_backend=storage, pg_conn=conn)
+        ext_rows = external_fts.get_book_passage(book_id, page_num)
+        passages = [
+            {
+                "id": int(r["id"]),
+                "page": int(r["page"]),
+                "section": r["section_label"] or f"Page {r['page']}",
+                "body": r["body"],
+            }
+            for r in ext_rows
+        ]
+    return jsonify(
+        book_id=book_id,
+        title=book["title"],
+        filename=book.get("filename") or book["title"],
+        page=page_num,
+        passages=passages,
+    )
 
 
 def _safe_delete_unreferenced_blob(conn, uri: str | None) -> bool:
@@ -2391,7 +2546,6 @@ def _index_and_store_reference(
             (scope, owner_key, digest),
         ).fetchone()
         if existing_dup and not existing_dup.get("deleted_at"):
-            # On real PostgreSQL, double-check active status cleanly
             try:
                 active_dup = conn.execute(
                     "SELECT id FROM books WHERE scope=%s AND COALESCE(owner_id,0)=%s AND digest=%s AND COALESCE(deleted_at,0)=0",
@@ -2460,6 +2614,13 @@ def _index_and_store_reference(
                     _safe_delete_unreferenced_blob(conn, storage_uri)
                 return jsonify(error="هذا الملف محفوظ مسبقاً في هذه المكتبة / Already indexed in this library"), 409
             book_id = row["id"]
+            try:
+                conn.execute(
+                    "UPDATE books SET content_kind=%s, specialty=%s WHERE id=%s",
+                    (processed.content_kind, processed.specialty, book_id),
+                )
+            except Exception:
+                pass
             if not ext_only:
                 with conn.cursor() as cur, cur.copy(
                     "COPY chunks(book,page,body,vec,embedding_model,section_label) FROM STDIN"
@@ -2476,6 +2637,9 @@ def _index_and_store_reference(
                 filename=processed.original_filename,
                 passages=processed.passages,
             )
+            if ext_only or storage.enabled or os.getenv("EXTERNAL_FTS_SNAPSHOT_PATH", "").strip():
+                with db() as snap_conn:
+                    external_fts.save_compressed_snapshot(storage, pg_conn=snap_conn)
     except Exception:
         if storage_uri:
             try:
@@ -2493,6 +2657,10 @@ def _index_and_store_reference(
         file_type=processed.file_type,
         scope=scope,
         pages=processed.pages,
+        content_kind=processed.content_kind,
+        specialty=processed.specialty,
+        chapters_count=len(processed.chapters),
+        structured_questions_count=len(processed.structured_questions),
         chunks=len(processed.passages),
         ocr_pages=processed.ocr_pages,
         ocr_skipped_pages=processed.ocr_skipped_pages,

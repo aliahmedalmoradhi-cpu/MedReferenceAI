@@ -121,3 +121,9 @@
   - `tests/test_phase4_storage.py`: `5 / 5 passed` (including `$0` free-tier guard backward compatibility).
   - Prior suites (`P0`, `P1`, `P2`, integration, v1 mega features): `58 / 58 passed`.
 - **Static & Dependency Checks:** `py_compile` (8 modules) passed, `node --check` (`medref_core.js`, `v1_features.js`) passed, `pip check` reported `No broken requirements found`.
+
+## Phase 7 Test Results (`dev/phase7-library-multiformat-fts5`, 2026-12-30)
+- **Full Regression + Phase 7 Suite:** `70 / 70 passed` (`0` failed):
+  - `tests/test_phase7_library_formats.py`: `3 / 3 passed` (all 19 native formats + auto-classification + JSON MCQ preservation + OCR-only-when-needed; security rejection of XXE, ZIP path traversal, ZIP executables, and corrupt SQLite; real PostgreSQL 16 `EXTERNAL_FTS_ONLY=1` restart persistence via compressed `.sqlite.gz` snapshot + `0` Supabase `chunks` rows + Library filters/favorites/chapters/source viewer & strict privacy isolation + `409` duplicate prevention).
+  - Prior suites (`P0`, `P1`, `Phase 4`, `Phase 5`, `Phase 6`, integration, v1 mega features): `67 / 67 passed`.
+- **Static & Dependency Checks:** `py_compile` (8 modules), `node --check` (`medref_core.js`, `v1_features.js`), and `pip check` all passed with zero errors.

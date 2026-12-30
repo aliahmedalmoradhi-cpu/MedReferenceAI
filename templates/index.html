@@ -201,17 +201,27 @@
 <p class="muted" id="refInfo"></p>
 <div id="uploadCard">
 <div class="section-title"><span data-ar="رفع مرجع أو كتاب إلى المكتبة البحثية" data-en="Upload medical book or reference to library"></span></div>
-<p class="small" id="privacyHint" data-ar="يدعم: PDF (نصي وOCR)، الصور والتقارير (PNG, JPG, WEBP)، Word (.docx)، الملفات النصية (.txt, .md, .csv)، وملفات البيانات المرجعية (JSON, JSONL, JSON.GZ, JSONL.GZ). تُحفظ ملفاتك الخاصة بعزل تام لا يراها غيرك." data-en="Supports: PDF (text &amp; OCR), images (PNG, JPG, WEBP), Word (.docx), text (.txt, .md, .csv), and structured reference datasets (JSON, JSONL, JSON.GZ, JSONL.GZ)."></p>
+<p class="small" id="privacyHint" data-ar="يدعم 19+ صيغة مباشرةً: PDF, DOCX, DOC, PPTX, XLSX, EPUB, HTML, XML, SQLite/DB, JSON, JSONL, JSONL.GZ, TXT, CSV, ZIP, GZ والصور الطبية (JPG, PNG, WEBP). تُحفظ ملفاتك الخاصة بعزل تام لا يراها غيرك." data-en="Supports 19+ native formats: PDF, DOCX, DOC, PPTX, XLSX, EPUB, HTML, XML, SQLite/DB, JSON, JSONL, JSONL.GZ, TXT, CSV, ZIP, GZ, and medical images (JPG, PNG, WEBP)."></p>
 <form id="upload" class="stack">
 <div class="field"><label data-ar="اسم المرجع أو الكتاب (اختياري)" data-en="Document title (optional)" for="title"></label><input id="title" name="title" maxlength="200" placeholder="Davidson · 24th edition / Harrison"></div>
 <div id="uploadScopeBox" class="field hidden"><label for="uploadScope" data-ar="نطاق الحفظ" data-en="Library scope"></label><select id="uploadScope" name="scope"><option value="public" data-ar="المكتبة الطبية العامة (لجميع المستخدمين)" data-en="Public Medical Library (all users)">المكتبة الطبية العامة (لجميع المستخدمين)</option><option value="private" data-ar="مكتبتي الخاصة (لا يراها غيري)" data-en="My Private Library (only me)">مكتبتي الخاصة (لا يراها غيري)</option></select></div>
-<div class="field"><label id="fileLabel" for="file" data-ar="اختر ملفاً أو عدة ملفات (PDF, PNG, JPG, DOCX, TXT, JSON, JSONL.GZ حتى 50 ميجابايت)" data-en="Choose one or more files (PDF, PNG, JPG, DOCX, TXT, JSON, JSONL.GZ up to 50 MB)"></label><input id="file" name="file" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,.json,.jsonl,.gz,application/pdf,application/json,application/gzip,image/png,image/jpeg,image/webp" required></div>
+<div class="field"><label id="fileLabel" for="file" data-ar="اختر ملفاً أو عدة ملفات (PDF, DOCX, DOC, PPTX, XLSX, EPUB, HTML, XML, SQLite/DB, JSON/JSONL.GZ, TXT, CSV, ZIP, GZ, JPG, PNG)" data-en="Choose one or more files (PDF, DOCX, DOC, PPTX, XLSX, EPUB, HTML, XML, SQLite/DB, JSON/JSONL.GZ, TXT, CSV, ZIP, GZ, JPG, PNG)"></label><input id="file" name="file" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.doc,.pptx,.xlsx,.epub,.html,.htm,.xml,.sqlite,.db,.txt,.md,.csv,.json,.jsonl,.zip,.gz,application/pdf,application/json,application/gzip,application/zip,image/png,image/jpeg,image/webp" required></div>
 <label id="ocrRow" class="check-row"><input id="enableOcr" type="checkbox" name="ocr" value="1" checked><span data-ar="تفعيل MedReference AI OCR لاستخراج النصوص من الصور وصفحات PDF الممسوحة ضوئياً" data-en="Enable MedReference AI OCR for images and scanned PDF pages"></span><span id="ocrProTag" class="pro-pill hidden">PRO</span></label>
 <button type="submit" data-ar="رفع ومعالجة وفهرسة الملفات" data-en="Upload, process & index files">رفع ومعالجة وفهرسة الملفات</button>
 </form>
 <div id="afterUploadBar" class="after-upload-bar hidden">
 <button type="button" id="afterUploadClinical" data-ar="فتح صفحة الفحوصات وتقرير الحالة" data-en="Open Labs &amp; Case Report workspace">فتح صفحة الفحوصات وتقرير الحالة</button>
 </div>
+</div>
+<div id="libraryFilters" class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+<input id="libSearch" type="search" style="flex:2;min-width:180px" placeholder="بحث في المكتبة بالتخصص أو الاسم · Search library">
+<select id="libKindFilter" style="flex:1;min-width:130px" aria-label="Content type">
+<option value="" data-ar="كل الأنواع" data-en="All types">كل الأنواع</option>
+<option value="reference" data-ar="مراجع وكتب" data-en="References">مراجع وكتب</option>
+<option value="question_bank" data-ar="بنوك أسئلة" data-en="Question Banks">بنوك أسئلة</option>
+<option value="encyclopedia" data-ar="موسوعات طبية" data-en="Encyclopedias">موسوعات طبية</option>
+</select>
+<label class="check-row" style="margin:0;white-space:nowrap"><input id="libFavOnly" type="checkbox"><span data-ar="المفضلة فقط ★" data-en="Favorites only ★">المفضلة فقط ★</span></label>
 </div>
 <div id="selectedActions" class="hidden" style="margin-top:12px">
 <a class="download hidden" id="original" data-ar="تنزيل الملف الأصلي" data-en="Download original file"></a>

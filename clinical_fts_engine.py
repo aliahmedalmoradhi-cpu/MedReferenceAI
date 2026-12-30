@@ -601,6 +601,205 @@ class ExternalReferenceFTSIndex:
             for r in rows
         ]
 
+    def list_book_chapters(self, book_id: int, max_chapters: int = 80) -> list[dict[str, Any]]:
+        """Return chapter/section outline with page ranges directly from external FTS5."""
+        p = self.index_path
+        if not self.enabled or not p or not p.exists():
+            return []
+        conn = self._connect(init_schema=False)
+        try:
+            rows = conn.execute(
+                "SELECT page, section_label FROM ref_chunks WHERE book_id=? ORDER BY page ASC, id ASC",
+                (int(book_id),),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            conn.close()
+        chapters: list[dict[str, Any]] = []
+        for r in rows:
+            lbl = (r["section_label"] or f"Page {r['page']}").strip()[:110]
+            pg = int(r["page"] or 1)
+            if chapters and chapters[-1]["label"] == lbl:
+                chapters[-1]["end_page"] = max(chapters[-1]["end_page"], pg)
+                chapters[-1]["chunks"] += 1
+            else:
+                if len(chapters) >= max_chapters:
+                    break
+                chapters.append({"index": len(chapters) + 1, "label": lbl, "start_page": pg, "end_page": pg, "chunks": 1})
+        return chapters
+
+    def get_book_passage(self, book_id: int, page: int) -> list[dict[str, Any]]:
+        """Return exact indexed passages for a given book and page from external FTS5."""
+        p = self.index_path
+        if not self.enabled or not p or not p.exists():
+            return []
+        conn = self._connect(init_schema=False)
+        try:
+            rows = conn.execute(
+                "SELECT id, book_id, scope, title, filename, page, section_label, body "
+                "FROM ref_chunks WHERE book_id=? AND page=? ORDER BY id ASC LIMIT 20",
+                (int(book_id), int(page)),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            conn.close()
+        return [
+            {
+                "id": int(r["id"]),
+                "book_id": int(r["book_id"]),
+                "title": r["title"],
+                "filename": r["filename"],
+                "scope": r["scope"],
+                "page": int(r["page"]),
+                "section_label": r["section_label"] or f"Page {r['page']}",
+                "body": r["body"],
+            }
+            for r in rows
+        ]
+
+    def save_compressed_snapshot(
+        self,
+        storage_backend: Any = None,
+        *,
+        snapshot_path: str | Path | None = None,
+        pg_conn: Any = None,
+    ) -> dict[str, Any]:
+        """Persist a gzip-compressed snapshot of the external FTS5 SQLite DB so EXTERNAL_FTS_ONLY=1 survives restarts."""
+        p = self.index_path
+        if not self.enabled or p is None or not p.exists():
+            return {"saved": False, "reason": "index_missing"}
+        with self._lock, _interprocess_write_lock(p):
+            conn = self._connect(init_schema=False)
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.OperationalError:
+                pass
+            finally:
+                conn.close()
+            raw_bytes = p.read_bytes()
+        gz_bytes = gzip.compress(raw_bytes, compresslevel=6)
+        ratio = round((1.0 - (len(gz_bytes) / max(1, len(raw_bytes)))) * 100.0, 1)
+        out: dict[str, Any] = {
+            "saved": False,
+            "raw_bytes": len(raw_bytes),
+            "compressed_bytes": len(gz_bytes),
+            "savings_pct": ratio,
+            "uri": "",
+        }
+        snap_file = Path(snapshot_path) if snapshot_path else (Path(os.getenv("EXTERNAL_FTS_SNAPSHOT_PATH", "").strip()) if os.getenv("EXTERNAL_FTS_SNAPSHOT_PATH", "").strip() else None)
+        if snap_file is not None:
+            snap_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_s = snap_file.with_suffix(".tmp")
+            try:
+                tmp_s.write_bytes(gz_bytes)
+                tmp_s.replace(snap_file)
+                out["saved"] = True
+                out["uri"] = str(snap_file)
+            finally:
+                tmp_s.unlink(missing_ok=True)
+        if storage_backend is not None and getattr(storage_backend, "enabled", False):
+            try:
+                _, uri = storage_backend.save_bytes(
+                    gz_bytes,
+                    scope="system",
+                    owner_id=0,
+                    digest="external_fts_snapshot",
+                    extension=".sqlite.gz",
+                    content_type="application/gzip",
+                )
+                if uri:
+                    out["saved"] = True
+                    out["uri"] = uri
+                    if pg_conn is not None:
+                        try:
+                            pg_conn.execute(
+                                "INSERT INTO app_settings(key,value) VALUES(%s,%s) "
+                                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                ("external_fts_snapshot_uri", str(uri)),
+                            )
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        return out
+
+    def restore_compressed_snapshot(
+        self,
+        storage_backend: Any = None,
+        *,
+        snapshot_path: str | Path | None = None,
+        snapshot_uri: str | None = None,
+        pg_conn: Any = None,
+    ) -> bool:
+        """Restore compressed external FTS5 snapshot after a container restart (with integrity check)."""
+        p = self.index_path
+        if not self.enabled or p is None:
+            return False
+        gz_bytes: bytes | None = None
+        snap_file = Path(snapshot_path) if snapshot_path else (Path(os.getenv("EXTERNAL_FTS_SNAPSHOT_PATH", "").strip()) if os.getenv("EXTERNAL_FTS_SNAPSHOT_PATH", "").strip() else None)
+        if snap_file is not None and snap_file.is_file():
+            gz_bytes = snap_file.read_bytes()
+        else:
+            uri = snapshot_uri or ""
+            if not uri and pg_conn is not None:
+                try:
+                    row = pg_conn.execute("SELECT value FROM app_settings WHERE key=%s", ("external_fts_snapshot_uri",)).fetchone()
+                    if row:
+                        uri = str(row["value"] or "")
+                except Exception:
+                    pass
+            if uri and storage_backend is not None and getattr(storage_backend, "enabled", False):
+                try:
+                    gz_bytes = storage_backend.read_bytes(uri)
+                except Exception:
+                    gz_bytes = None
+        if not gz_bytes:
+            return False
+        try:
+            raw_db = gzip.decompress(gz_bytes)
+        except OSError:
+            return False
+        if len(raw_db) < 100 or not raw_db.startswith(b"SQLite format 3\x00"):
+            return False
+
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
+        with self._lock, _interprocess_write_lock(p):
+            try:
+                with tempfile.NamedTemporaryFile(dir=str(p.parent), prefix="fts_restore_", suffix=".sqlite", delete=False) as tf:
+                    tf.write(raw_db)
+                    tmp_path = Path(tf.name)
+                chk_conn = sqlite3.connect(str(tmp_path), timeout=5.0)
+                try:
+                    chk = chk_conn.execute("PRAGMA quick_check").fetchone()
+                    if not chk or str(chk[0]).lower() != "ok":
+                        return False
+                finally:
+                    chk_conn.close()
+                for side in (Path(f"{p}-wal"), Path(f"{p}-shm")):
+                    side.unlink(missing_ok=True)
+                tmp_path.replace(p)
+                tmp_path = None
+                return True
+            except Exception:
+                return False
+            finally:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+
+    def ensure_hydrated(self, *, storage_backend: Any = None, pg_conn: Any = None, snapshot_path: str | Path | None = None) -> int:
+        """Self-heal after container restart: try compressed snapshot first (works with EXTERNAL_FTS_ONLY=1), then PG chunks."""
+        if not self.enabled or self.index_path is None:
+            return 0
+        st = self.stats()
+        if st.get("chunks", 0) > 0:
+            return 0
+        if self.restore_compressed_snapshot(storage_backend=storage_backend, snapshot_path=snapshot_path, pg_conn=pg_conn):
+            return int(self.stats().get("chunks", 0))
+        return self.ensure_hydrated_from_db(pg_conn)
+
     def stats(self) -> dict[str, Any]:
         p = self.index_path
         if not p or not p.exists():

@@ -124,3 +124,13 @@ Per Phase 2 instructions, none of the following were modified or started:
   7. Multi-worker FTS5 safety (WAL + `busy_timeout=15000` + `fcntl.flock`) & restart self-hydration (`ensure_hydrated_from_db`).
   8. Hard Free-Tier Circuit Breaker halting calls at daily cap / HTTP 429 with zero paid fallback.
 - **Verification:** `67/67` pytest passed (including real PostgreSQL 16 circuit-breaker & 4-process FTS5 concurrency tests), `py_compile`, `node --check`, and `pip check` all clean.
+
+## Phase 7 — Medical Library, 19+ Native Formats & Persistent Compressed FTS5 (Completed on `dev/phase7-library-multiformat-fts5`)
+- **Checkpoint:** `checkpoint-before-phase7` @ `13c5f94`. Production `rebuild-v0-2` remains untouched at `c9b89ca`.
+- **Completed:**
+  1. Direct native processing for all 19+ formats (`PDF, DOCX, DOC, JSON, JSONL, JSONL.GZ, SQLite, DB, TXT, CSV, XLSX, EPUB, HTML, XML, PPTX, JPG, PNG, ZIP, GZ`) with OCR triggered only when needed, streaming low-RAM parsing, and guaranteed temp file cleanup.
+  2. Automatic content classification (`reference` / `question_bank` / `encyclopedia`), specialty detection, chapter outline extraction, and full JSON MCQ preservation (answers, explanations, sources).
+  3. Strict security & integrity guards (XXE rejection, Zip-Bomb/traversal/executable blocking, `PRAGMA quick_check` on SQLite, `<script>` stripping, zero code execution).
+  4. Library search/filtering (`q`, `content_kind`, `specialty`, `favorites`), per-user isolated Favorites, Chapter Outline API (`/api/books/<id>/chapters`), and Source Viewer API (`/api/books/<id>/passage`) without auto-saving summaries, slides, or page images.
+  5. Compressed `.sqlite.gz` External FTS5 snapshot persistence guaranteeing restart survival even when `EXTERNAL_FTS_ONLY=1` (`0` rows in Supabase `chunks`).
+- **Verification:** `70/70` pytest passed, `py_compile` (8 modules), `node --check`, and `pip check` all clean.

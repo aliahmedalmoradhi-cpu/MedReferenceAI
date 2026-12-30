@@ -93,3 +93,14 @@ All notable changes to MedReference AI are documented in this file.
   - Added Admin-only `GET /api/admin/ai-engine` and extended `GET/PATCH /api/admin/settings` + `#adminAiUsageBox` UI to monitor daily requests, remaining free quota, blocked calls, and `gemini_free_daily_limit`.
 - **FTS5 Restart Persistence & Multi-Worker Concurrency (`clinical_fts_engine.py`, `app.py`):**
   - Added SQLite WAL + `busy_timeout=15000` + POSIX `fcntl.flock` inter-process write locks and `ensure_hydrated_from_db()` auto-rebuild after ephemeral disk restarts.
+
+## Phase 7 — Medical Library Upgrade, 19+ Native Format Ingestion & Compressed External FTS5 Snapshot Persistence (2026-12-30)
+- **Universal Multi-Format Ingestion (`document_processor.py`):**
+  - Expanded direct native format support (no unnecessary PDF conversion) to all 19+ requested formats: `PDF`, `DOCX`, `DOC`, `JSON`, `JSONL`, `JSONL.GZ`, `SQLite`, `DB`, `TXT`, `CSV`, `XLSX`, `EPUB`, `HTML`, `XML`, `PPTX`, `JPG`, `PNG`, `ZIP`, `GZ` (+ `WEBP`, `TIFF`, `BMP`, `MD`, `JSON.GZ`).
+  - Auto-detection of `content_kind` (`reference` | `question_bank` | `encyclopedia`), medical `specialty`, structured chapter outline (`chapters`), and preserved MCQ JSON structure (`structured_questions`: stem, choices, correct, explanation, source).
+  - Strict pre-import integrity & security validation with zero code execution: XXE/DTD rejection on XML, Zip-Bomb & path-traversal & executable rejection on ZIP, `<script>`/`<iframe>` stripping on HTML/EPUB, safe UTF-16LE/ASCII text extraction on legacy `.doc`, and `SQLite format 3\x00` + `PRAGMA quick_check` + read-only streaming + guaranteed temp file cleanup on `.sqlite`/`.db`.
+- **Medical Library Classification, Search, Favorites, Chapters & Source Viewer (`app.py`, `templates/index.html`, `static/medref_core.js`):**
+  - Added `books.content_kind`, `books.specialty`, and per-user isolated `book_favorites` table.
+  - Added `POST/DELETE /api/books/<id>/favorite`, `GET /api/books/<id>/chapters`, `GET /api/books/<id>/passage?page=N`, and `?q=&content_kind=&specialty=&favorites=1` filtering on `GET /api/books` + Library UI filter bar and favorite star toggle.
+- **Compressed Persistent External FTS5 Snapshot (`clinical_fts_engine.py`, `app.py`):**
+  - Added `save_compressed_snapshot()`, `restore_compressed_snapshot()`, and `ensure_hydrated()` storing a gzip-compressed `.sqlite.gz` snapshot in `$0` `StorageBackend` / snapshot path so indexing survives container restarts even with `EXTERNAL_FTS_ONLY=1` (`0` rows in Supabase `chunks`).
