@@ -128,3 +128,12 @@ All notable changes to MedReference AI are documented in this file.
   - Added 6th editorial layout (`algorithm` therapeutic/diagnostic decision flowchart with directional arrows), selectable `design_style` (`notebook_editorial`, `mrcp_navy`, `academic_ivory`, `clinical_dark`), and `detail_level` (`concise`, `board`, `comprehensive`) anti-crowding caps.
   - Enforced strict citation hygiene via `_strip_inline_citations()`: zero inline citations, reference names, or page numbers on cover or content slides — all verified references, editions, and exact page numbers consolidated exclusively on the Final Verified References slide.
   - Added on-demand non-saved `POST /api/slides/pptx` streaming endpoint (zero automatic disk/DB storage).
+
+## Phase 10 — Unified Admin Dashboard, Platform Control, Audit Log & 2024 Clinical Audit (2026-12-30)
+- **Unified Admin Dashboard Engine (`admin_engine.py`, `app.py`, `Dockerfile`):**
+  - Added Admin-only `GET/PATCH /api/admin/platform-config` for live control of Platform Name/Branding, bilingual Announcement Banners, Free/Pro Plan Quotas & Upload Caps (dynamically read by `plan_limits()`), and 12 dynamic Feature Flags without code edits; exposed safe read-only subset via `GET /api/platform/config`.
+  - Added Admin-only `GET /api/admin/system-overview` (process RSS memory, worker config, DB Free 500 MB usage, HF Private Dataset capacity, FTS5 stats, AI free-tier budget, library/QBank/moderation counts, and backup readiness).
+  - Added immutable Security Audit Log (`admin_audit_log` table + `GET /api/admin/audit-log`) and on-demand `$0` FTS5 snapshot backup (`POST /api/admin/backup/fts-snapshot`).
+  - Added mobile/tablet touch-friendly Admin Platform Control UI (`templates/index.html`, `static/medref.css`, `static/medref_core.js`).
+- **Clinical Accuracy Audit (2024 ADA/EASD/JBDS/AACE/DTS Joint Consensus):**
+  - Corrected DKA sample deck & tests to exact 2024 guidelines (*Diabetes Care* 2024;47(8):1257–1275, PMC11272983): glucose ≥ 200 mg/dL (or known diabetes), K+ hold-insulin threshold `< 3.5 mmol/L`, bicarbonate threshold `pH < 7.0`, resolution `BHB < 0.6 mmol/L AND (venous pH ≥ 7.3 OR HCO3 ≥ 18 mmol/L)` (anion gap removed), HHS effective osmolality `> 300` / total `> 320 mOsm/kg`, and verified journal citations/pages (zero fabricated textbook page numbers).

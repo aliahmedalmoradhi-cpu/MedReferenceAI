@@ -292,6 +292,26 @@
 </div>
 <button type="button" id="refreshStorageStatsBtn" class="secondary" style="margin-top:8px" data-ar="تحديث إحصائيات التخزين" data-en="Refresh Storage Stats">تحديث إحصائيات التخزين</button>
 </details>
+<details id="adminPlatformDetails" style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+<summary style="cursor:pointer;font-weight:700" data-ar="إدارة المنصة: الاسم والإعلانات والباقات وتفعيل الميزات (للمشرف فقط)" data-en="Platform Control: Branding, Announcements, Plans &amp; Feature Flags (Admin Only)">إدارة المنصة: الاسم والإعلانات والباقات وتفعيل الميزات (للمشرف فقط)</summary>
+<div class="stack" style="margin-top:10px">
+<div class="field"><label for="cfgPlatformName" data-ar="اسم المنصة" data-en="Platform Name">اسم المنصة</label><input id="cfgPlatformName" type="text" maxlength="80" placeholder="MedReference AI"></div>
+<div class="field"><label for="cfgAnnAr" data-ar="إعلان المنصة (عربي)" data-en="Announcement (AR)">إعلان المنصة (عربي)</label><input id="cfgAnnAr" type="text" maxlength="300"></div>
+<div class="field"><label for="cfgAnnEn" data-ar="إعلان المنصة (إنجليزي)" data-en="Announcement (EN)">إعلان المنصة (إنجليزي)</label><input id="cfgAnnEn" type="text" dir="ltr" maxlength="300"></div>
+<label class="check-row"><input id="cfgAnnActive" type="checkbox"><span data-ar="إظهار شريط الإعلان للمستخدمين" data-en="Show announcement banner to users">إظهار شريط الإعلان للمستخدمين</span></label>
+<div class="row" style="gap:8px;flex-wrap:wrap">
+<div class="field" style="flex:1;min-width:130px"><label for="cfgFreeQuota" data-ar="حصة المجاني/يوم" data-en="Free/day">حصة المجاني/يوم</label><input id="cfgFreeQuota" type="number" min="1" max="500" dir="ltr"></div>
+<div class="field" style="flex:1;min-width:130px"><label for="cfgProQuota" data-ar="حصة Pro/يوم" data-en="Pro/day">حصة Pro/يوم</label><input id="cfgProQuota" type="number" min="10" max="5000" dir="ltr"></div>
+</div>
+<div id="adminFeatureFlagsBox" class="row" style="gap:8px;flex-wrap:wrap"></div>
+<div class="row" style="gap:8px;flex-wrap:wrap">
+<button type="button" id="savePlatformCfgBtn" class="secondary" data-ar="حفظ إعدادات المنصة" data-en="Save Platform Config">حفظ إعدادات المنصة</button>
+<button type="button" id="runFtsBackupBtn" class="secondary" data-ar="نسخة احتياطية لفهرس FTS5 ($0)" data-en="Backup FTS5 Snapshot ($0)">نسخة احتياطية لفهرس FTS5 ($0)</button>
+</div>
+<div id="adminSystemHealthBox" class="muted" style="font-size:12.5px;margin-top:6px"></div>
+<div id="adminAuditLogBox" class="stack" style="font-size:12px;margin-top:6px"></div>
+</div>
+</details>
 <div style="margin-top:12px"><input id="userSearch" type="search" aria-label="Search users" placeholder="ابحث ببريد المستخدم لتفعيل Pro · Search user email"></div>
 <div id="usersList" style="margin-top:8px"></div>
 <hr>

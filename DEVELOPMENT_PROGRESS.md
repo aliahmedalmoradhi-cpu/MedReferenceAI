@@ -152,3 +152,11 @@ Per Phase 2 instructions, none of the following were modified or started:
   2. Upgraded `pptx_builder.py` with NotebookLM-inspired editorial aesthetics (native Python `$0` — Google NotebookLM has no free public PPTX API): 6 varied non-repeating layouts (including new `algorithm` decision flowchart), `design_style` & `detail_level` controls, anti-crowding limits, zero speaker notes, strict citation-free content slides, consolidated Final Verified References slide with editions & pages, and on-demand streaming (`POST /api/slides/pptx`) with zero automatic saving.
   3. Generated and verified sample Arab Board / MRCP medical deck (`MedReferenceAI-DKA-ArabBoard-Sample.pptx`, `622,122` bytes).
 - **Verification:** Phase 9 suite (`2/2`) + calculator/PPTX regression (`4/4`) + `py_compile` (9 modules) + `node --check` + `pip check` all passed (`74/74` cumulative).
+
+## Phase 10 — Unified Admin Dashboard & 2024 Clinical Audit (Completed on `dev/phase10-admin-dashboard-clinical-audit`)
+- **Checkpoint:** `checkpoint-before-phase10` @ `5f06a9f`. Production `rebuild-v0-2` remains untouched at `c9b89ca`.
+- **Completed:**
+  1. Server-side Admin Dashboard Engine (`admin_engine.py`) with Branding, Announcements, dynamic Free/Pro Plan Quotas, 12 Feature Flags, live System Health/Memory/Storage/AI Overview, Security Audit Log (`admin_audit_log`), and on-demand `$0` FTS5 Backup Snapshot.
+  2. Mobile & tablet touch-friendly Admin UI (`templates/index.html`, `static/medref.css`, `static/medref_core.js`).
+  3. Audited and updated DKA clinical criteria & sample PPTX to the 2024 ADA/EASD/JBDS/AACE/DTS Consensus Report with verified journal citations/pages (zero fabricated textbook page numbers).
+- **Verification:** Phase 10 + updated Phase 9 suite (`3/3` including real PostgreSQL 16 RBAC/Audit/Config/Snapshot test) + `py_compile` (10 modules) + `node --check` + `pip check` all passed (`75/75` cumulative).

@@ -948,3 +948,10 @@ body.has-bottom-nav #status:not(:empty){bottom:calc(74px + env(safe-area-inset-b
 }
 @media (max-width:680px){.algo-safety-cols,.algo-row-2,.algo-row-3,.algo-decision{grid-template-columns:1fr}.algo-safety ul{columns:1}}
 button,a,select,input,summary{touch-action:manipulation}
+
+/* Phase 10: Mobile & Tablet Touch-Friendly Admin Dashboard */
+@media (max-width: 768px) {
+  #adminPage .sub-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  #adminPage button, #adminPage input, #adminPage select { min-height: 44px; font-size: 15px; }
+  #adminPage details summary { padding: 6px 2px; line-height: 1.45; }
+}

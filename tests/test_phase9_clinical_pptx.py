@@ -96,52 +96,53 @@ def test_p9_notebooklm_academic_pptx_sample_deck_and_citation_hygiene(tmp_path):
         "lang": "en",
         "design_style": "mrcp_navy",
         "detail_level": "board",
-        "deck_title": "Diabetic Ketoacidosis (DKA): Arab Board & MRCP Mastery",
-        "deck_subtitle": "Diagnostic Criteria, Fluid & Electrolyte Algorithm, and Pitfalls",
+        "deck_title": "Diabetic Ketoacidosis (DKA): 2024 ADA/EASD Consensus Mastery",
+        "deck_subtitle": "Updated Diagnostic Criteria, Fluid/Potassium Algorithm, and Resolution",
         "slides": [
             {
-                "kicker": "DIAGNOSTIC CRITERIA",
-                "title": "DKA Biochemical Triad & Severity (Harrison, p.248)",
+                "kicker": "DIAGNOSTIC CRITERIA (2024)",
+                "title": "DKA Diagnostic Triad (Diabetes Care 2024, p.1262)",
                 "layout": "split_visual",
                 "visual_theme": "endo",
-                "key_stat": "pH < 7.30",
-                "key_stat_label": "Arterial/Venous Acidemia Threshold",
+                "key_stat": "BHB >= 3.0",
+                "key_stat_label": "mmol/L Preferred Ketosis Cutoff",
                 "bullets": [
-                    "Hyperglycemia: Blood glucose > 250 mg/dL (note euglycemic DKA with SGLT2 inhibitors) [1 — Harrison, Page 248].",
-                    "Metabolic Acidosis: Arterial pH < 7.30 and serum bicarbonate < 18 mEq/L with anion gap > 12 mEq/L (p. 248).",
-                    "Ketonemia: Elevated serum beta-hydroxybutyrate >= 3.0 mmol/L preferred over urine ketones.",
+                    "D — Hyperglycemia/Diabetes: Plasma glucose >= 200 mg/dL (11.1 mmol/L) OR prior diabetes history irrespective of glucose (euglycemic DKA < 200 mg/dL) [1 — Diabetes Care 2024, Page 1262].",
+                    "K — Ketosis: Plasma/capillary beta-hydroxybutyrate >= 3.0 mmol/L (preferred) OR urine ketones >= 2+ (p. 1262).",
+                    "A — Acidosis: Venous/arterial pH < 7.30 and/or bicarbonate < 18 mmol/L (anion gap removed from diagnostic criteria).",
                 ],
-                "takeaway": "Always measure serum beta-hydroxybutyrate and check for euglycemic DKA in SGLT2i users [1 — Harrison, Page 248].",
+                "takeaway": "2024 Consensus lowers glucose cutoff to >= 200 mg/dL and removes anion gap from DKA diagnostic criteria [1 — Diabetes Care 2024, Page 1262].",
             },
             {
                 "kicker": "THERAPEUTIC ALGORITHM",
-                "title": "Step-by-Step Acute DKA Management Algorithm",
+                "title": "Step-by-Step 2024 Acute DKA Management Algorithm",
                 "layout": "algorithm",
                 "visual_theme": "emergency",
                 "bullets": [
-                    "Step 1 — Fluids: 0.9% NaCl 15–20 mL/kg (1–1.5 L) over first hour to restore intravascular volume.",
-                    "Step 2 — Potassium Check: If K+ < 3.3 mEq/L, HOLD insulin and give IV KCl 20–40 mEq/hr first.",
-                    "Step 3 — IV Insulin: Regular insulin infusion 0.1 units/kg/hr once K+ >= 3.3 mEq/L.",
-                    "Step 4 — Transition: Add dextrose when glucose <= 200 mg/dL; overlap SC insulin 1–2 hours before stopping drip.",
+                    "Step 1 — Fluids: Balanced crystalloids (preferred when available) or 0.9% NaCl to restore intravascular volume.",
+                    "Step 2 — Potassium Gate: If K+ < 3.5 mmol/L, HOLD insulin and infuse IV KCl (10 mmol/hr) until K+ > 3.5 mmol/L.",
+                    "Step 3 — IV Insulin: Start regular insulin infusion once K+ >= 3.5 mmol/L; keep K+ 4.0–5.0 mmol/L when K+ < 5.0.",
+                    "Step 4 — Dextrose & Overlap: Add 5–10% dextrose when glucose < 250 mg/dL; overlap SC basal insulin 1–2h before stopping IV drip.",
                 ],
-                "takeaway": "Never start insulin before confirming serum K+ >= 3.3 mEq/L.",
+                "takeaway": "Postpone insulin if initial serum K+ < 3.5 mmol/L until potassium exceeds 3.5 mmol/L.",
             },
             {
                 "kicker": "DIFFERENTIAL COMPARISON",
-                "title": "DKA vs Hyperosmolar Hyperglycemic State (HHS)",
+                "title": "DKA vs Hyperosmolar Hyperglycemic State (HHS) — 2024 Cutoffs",
                 "layout": "comparison",
                 "visual_theme": "labs",
                 "table": {
-                    "headers": ["Parameter", "DKA", "HHS"],
+                    "headers": ["Parameter", "DKA (2024)", "HHS (2024)"],
                     "rows": [
-                        ["Plasma Glucose", "> 250 mg/dL", "> 600 mg/dL"],
-                        ["Arterial pH", "< 7.30", "> 7.30"],
-                        ["Serum Bicarbonate", "< 18 mEq/L", "> 18 mEq/L"],
-                        ["Effective Osmolality", "Variable (< 320)", "> 320 mOsm/kg"],
+                        ["Plasma Glucose", ">= 200 mg/dL (or known DM)", ">= 600 mg/dL"],
+                        ["Venous/Arterial pH", "< 7.30", ">= 7.30"],
+                        ["Serum Bicarbonate", "< 18 mmol/L", ">= 15 mmol/L"],
+                        ["Ketones (BHB)", ">= 3.0 mmol/L", "< 3.0 mmol/L"],
+                        ["Serum Osmolality", "Variable", "Effective > 300 or Total > 320 mOsm/kg"],
                     ],
                 },
-                "bullets": ["Key Distinction: HHS presents with profound hyperosmolality and neurological deficit without severe ketoacidosis."],
-                "takeaway": "Serum osmolality > 320 mOsm/kg and pH > 7.30 distinguish HHS from DKA.",
+                "bullets": ["Key Distinction: HHS requires effective osmolality > 300 mOsm/kg (or total > 320 mOsm/kg) without significant ketoacidosis."],
+                "takeaway": "Quantitative beta-hydroxybutyrate and effective osmolality cleanly separate DKA from HHS.",
             },
             {
                 "kicker": "PATHOPHYSIOLOGY",
@@ -151,44 +152,53 @@ def test_p9_notebooklm_academic_pptx_sample_deck_and_citation_hygiene(tmp_path):
                 "bullets": [
                     "Insulin Deficiency: Absolute or relative lack of insulin triggers unopposed lipolysis.",
                     "Counter-Regulatory Surge: Glucagon, cortisol, and catecholamines accelerate hepatic gluconeogenesis.",
-                    "Ketogenesis: Free fatty acids convert to acetoacetate and beta-hydroxybutyrate in hepatic mitochondria.",
+                    "Ketogenesis: Free fatty acids convert to beta-hydroxybutyrate and acetoacetate in hepatic mitochondria.",
                     "Osmotic Diuresis: Severe glycosuria causes hypovolemia and total-body potassium depletion.",
                 ],
                 "takeaway": "Total-body potassium is depleted even when initial serum K+ appears normal or elevated.",
             },
             {
                 "kicker": "MONITORING & RESOLUTION",
-                "title": "Hourly Monitoring & Resolution Criteria",
+                "title": "2024 DKA Resolution Criteria & Monitoring",
                 "layout": "timeline",
                 "visual_theme": "nephro",
                 "bullets": [
-                    "Hourly Glucose: Target controlled drop of 50–75 mg/dL/hr to prevent osmotic shifts.",
-                    "Electrolytes q2–4h: Track venous pH, serum K+, and anion gap closure (not urine ketones).",
-                    "Resolution Criteria: Glucose < 200 mg/dL plus two of: HCO3 >= 15, venous pH > 7.3, AG <= 12.",
+                    "Ketone Tracking: Monitor capillary/serum beta-hydroxybutyrate rather than urine ketones.",
+                    "Venous pH & Electrolytes: Check venous pH and K+ at 2h then every 4h (arterial sampling not required).",
+                    "Resolution Criteria: Plasma BHB < 0.6 mmol/L AND (venous pH >= 7.30 OR HCO3 >= 18 mmol/L); ideally glucose < 200 mg/dL.",
                 ],
-                "takeaway": "Anion gap closure — not urine ketone clearance — defines biochemical resolution of DKA.",
+                "takeaway": "Anion gap closure is no longer a primary resolution criterion when beta-hydroxybutyrate is available.",
             },
             {
                 "kicker": "RED FLAGS & PITFALLS",
-                "title": "Critical Complications & Board Exam Pitfalls",
+                "title": "Critical Complications & Updated 2024 Pitfalls",
                 "layout": "spotlight",
                 "visual_theme": "neuro",
                 "bullets": [
-                    "Cerebral Edema: Rare but fatal complication; suspect with sudden headache, bradycardia, or altered sensorium.",
-                    "Bicarbonate Caution: Routine IV bicarbonate is NOT indicated unless arterial pH < 6.9.",
-                    "Premature Insulin Stop: Stopping IV insulin before subcutaneous overlap triggers rebound ketoacidosis.",
+                    "Bicarbonate Threshold: Routine IV bicarbonate is NOT recommended; consider only in severe acidosis with pH < 7.0.",
+                    "Phosphate Caution: Routine replacement is not advised; consider if < 1.0 mmol/L with cardiac/respiratory/muscle weakness.",
+                    "Premature Insulin Stop: Always overlap subcutaneous basal insulin by 1–2 hours prior to discontinuing IV insulin.",
                 ],
-                "takeaway": "Overlap subcutaneous basal insulin by 1–2 hours prior to discontinuing IV insulin infusion.",
+                "takeaway": "Consider sodium bicarbonate only when pH < 7.0, and never rely on urine ketones for resolution.",
             },
         ],
         "sources": [
-            {"title": "Harrison's Principles of Internal Medicine (21st ed)", "filename": "Harrison 21st ed", "page": 248, "citation": "Harrison's Principles of Internal Medicine (21st ed) · Page 248"},
-            {"title": "UpToDate: Diabetic ketoacidosis in adults", "filename": "UpToDate", "page": 14, "citation": "UpToDate: Diabetic ketoacidosis in adults · Page 14"},
-            {"title": "Davidson's Principles & Practice of Medicine (24th ed)", "filename": "Davidson 24th ed", "page": 732, "citation": "Davidson's Principles & Practice of Medicine (24th ed) · Page 732"},
+            {
+                "title": "Umpierrez GE et al. Hyperglycemic Crises in Adults With Diabetes: A Consensus Report (ADA/EASD/JBDS/AACE/DTS)",
+                "filename": "Diabetes Care 2024;47(8):1257-1275",
+                "page": 1262,
+                "citation": "Umpierrez GE et al. Hyperglycemic Crises in Adults With Diabetes: A Consensus Report (ADA/EASD/JBDS/AACE/DTS). Diabetes Care. 2024;47(8):1257–1275 (Fig. 2, p. 1262; PMC11272983)",
+            },
+            {
+                "title": "Hyperglycemic crises in adults: A look at the 2024 consensus report",
+                "filename": "Cleve Clin J Med 2025;92(3):152-160",
+                "page": 152,
+                "citation": "Hyperglycemic crises in adults: A look at the 2024 consensus report. Cleve Clin J Med. 2025;92(3):152–160",
+            },
         ],
     }
 
-    output, fname = build_topic_presentation_pptx(deck_payload, "DKA Mastery")
+    output, fname = build_topic_presentation_pptx(deck_payload, "DKA 2024 Mastery")
     assert fname.endswith(".pptx")
     raw_pptx = output.getvalue()
     assert len(raw_pptx) > 25000
@@ -204,20 +214,18 @@ def test_p9_notebooklm_academic_pptx_sample_deck_and_citation_hygiene(tmp_path):
         slide_text = "\n".join(
             sh.text_frame.text for sh in sl.shapes if sh.has_text_frame
         )
-        assert "Page 248" not in slide_text
-        assert "p.248" not in slide_text
-        assert "p. 248" not in slide_text
-        assert "Harrison" not in slide_text
-        assert "UpToDate" not in slide_text
-        assert "Davidson" not in slide_text
+        assert "Page 1262" not in slide_text
+        assert "p.1262" not in slide_text
+        assert "p. 1262" not in slide_text
+        assert "Umpierrez" not in slide_text
+        assert "Cleve Clin" not in slide_text
 
-    # 2. Final slide (slide index 7) MUST contain ALL 3 verified references with editions & page numbers
+    # 2. Final slide (slide index 7) MUST contain ALL verified 2024 guideline references with journal pages
     ref_slide_text = "\n".join(
         sh.text_frame.text for sh in prs.slides[7].shapes if sh.has_text_frame
     )
-    assert "Harrison's Principles of Internal Medicine (21st ed) · Page 248" in ref_slide_text
-    assert "UpToDate: Diabetic ketoacidosis in adults · Page 14" in ref_slide_text
-    assert "Davidson's Principles & Practice of Medicine (24th ed) · Page 732" in ref_slide_text
+    assert "Diabetes Care. 2024;47(8):1257–1275" in ref_slide_text
+    assert "Cleve Clin J Med. 2025;92(3):152–160" in ref_slide_text
 
     # 3. Verify native editable table exists on Comparison slide (slide index 3)
     assert any(sh.has_table for sh in prs.slides[3].shapes)

@@ -66,6 +66,11 @@ from medref_ai_engine import (
     record_ai_completion,
     verify_claim_citations_and_pages,
 )
+from admin_engine import (
+    get_plan_config,
+    log_admin_audit,
+    register_admin_dashboard_routes,
+)
 from pptx_builder import build_topic_presentation_pptx
 from qbank_engine import register_qbank_routes
 from storage_backend import StorageBackend, StorageError
@@ -629,6 +634,16 @@ def initialize_database():
               est_output_tokens bigint NOT NULL DEFAULT 0,
               errors int NOT NULL DEFAULT 0,
               PRIMARY KEY(day, provider));
+            CREATE TABLE IF NOT EXISTS admin_audit_log(
+              id bigserial PRIMARY KEY,
+              actor_id bigint REFERENCES users(id) ON DELETE SET NULL,
+              actor_email text NOT NULL DEFAULT '',
+              action text NOT NULL,
+              target text NOT NULL DEFAULT '',
+              details_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+              ip_hash text NOT NULL DEFAULT '',
+              created_at bigint NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS admin_audit_created_idx ON admin_audit_log(id DESC);
         """)
         install(conn)
         conn.execute("""CREATE TABLE IF NOT EXISTS bank_items(
@@ -844,12 +859,25 @@ def plan_limits(user_row) -> dict:
     pro_quota = max(10, int(os.getenv("PRO_DAILY_QUOTA", "200")))
     free_files = max(1, int(os.getenv("FREE_MAX_PRIVATE_FILES", "2")))
     free_mb = max(1, int(os.getenv("FREE_MAX_UPLOAD_MB", "10")))
+    pro_mb = 50
+    try:
+        with db() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key=%s", ("platform_plan_config",)).fetchone()
+            if row and row["value"]:
+                cfg = get_plan_config(conn)
+                free_quota = cfg["free_daily_quota"]
+                pro_quota = cfg["pro_daily_quota"]
+                free_files = cfg["free_max_private_files"]
+                free_mb = cfg["free_max_upload_mb"]
+                pro_mb = cfg["pro_max_upload_mb"]
+    except Exception:
+        pass
     return {
         "plan": "pro" if pro else "free",
         "is_pro": pro,
         "daily_quota": pro_quota if pro else free_quota,
         "max_private_files": None if pro else free_files,
-        "max_upload_mb": 50 if pro else free_mb,
+        "max_upload_mb": pro_mb if pro else free_mb,
         "ocr_enabled": pro,
         "images_enabled": pro,
         "summary_enabled": pro,
@@ -4463,6 +4491,23 @@ register_qbank_routes(
     external_fts=lambda: external_fts,
     clinical_db=clinical_db,
     list_accessible_books_fn=list_accessible_books,
+)
+
+register_admin_dashboard_routes(
+    app,
+    db_fn=lambda: db(),
+    require_auth=require_auth,
+    get_json_object_fn=get_json_object,
+    storage=storage,
+    external_fts=lambda: external_fts,
+    clinical_db=clinical_db,
+    build_ai_status_fn=lambda conn: build_engine_status(
+        conn=conn,
+        free_tier_only=is_free_tier_ai_only(conn),
+        openai_status=openai_ready_status(),
+        ai_models=get_all_ai_models(conn),
+        configured_providers=[{"id": p["id"], "name": p["name"], "model": p["model"]} for p in available_ai_providers()],
+    ),
 )
 
 

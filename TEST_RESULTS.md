@@ -140,3 +140,9 @@
   - 8-slide Arab Board / MRCP DKA `.pptx` generation & round-trip `python-pptx` inspection confirming 6 varied layouts (including `algorithm` flowchart & native editable table), `0` inline citations on cover/content slides, `0` speaker notes, and all verified references + editions + page numbers on Slide 8 only.
 - **Sample Deck Verification:** Generated `MedReferenceAI-DKA-ArabBoard-Sample.pptx` (`622,122` bytes) in artifact scratch directory.
 - **Regression & Static Checks:** Calculator & PPTX regression (`4/4`), `py_compile` (9 modules), `node --check`, and `pip check` all passed cleanly (`74 / 74` cumulative).
+
+## Phase 10 Test Results (`dev/phase10-admin-dashboard-clinical-audit`, 2026-12-30)
+- **Phase 10 + Updated Phase 9 Suite (`tests/test_phase10_admin_dashboard.py`, `tests/test_phase9_clinical_pptx.py`):** `3 / 3 passed` (`0` failed):
+  - Real PostgreSQL 16 Admin RBAC (`403` for non-admins on all 5 new Admin routes), live Platform Branding/Announcements/Plan Quotas/Feature Flags, dynamic `plan_limits()` update, on-demand FTS5 `.sqlite.gz` backup snapshot, live System Health/Memory/Storage overview, and Security Audit Log recording.
+  - Updated 2024 ADA/EASD/JBDS DKA Consensus PPTX sample deck (`MedReferenceAI-DKA-2024-Consensus-Sample.pptx`) verified with `0` inline citations on content slides and verified *Diabetes Care* 2024 citations on the final slide.
+- **Static & Dependency Checks:** `py_compile` (10 modules), `node --check` (`medref_core.js`, `v1_features.js`), and `pip check` all passed (`75 / 75` cumulative).

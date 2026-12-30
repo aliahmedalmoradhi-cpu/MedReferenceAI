@@ -2162,3 +2162,110 @@
   }
   run(start)();
 })();
+
+
+// Phase 10: Admin Platform Control (Branding, Announcements, Plan Quotas, Feature Flags, Health & Audit Log)
+(function initPhase10AdminControl() {
+  const details = document.getElementById("adminPlatformDetails");
+  if (!details) return;
+  const $id = (x) => document.getElementById(x);
+  async function loadPlatformAdmin() {
+    try {
+      const [cfgRes, ovRes, audRes] = await Promise.all([
+        fetch("/api/admin/platform-config", { credentials: "same-origin" }),
+        fetch("/api/admin/system-overview", { credentials: "same-origin" }),
+        fetch("/api/admin/audit-log?limit=10", { credentials: "same-origin" }),
+      ]);
+      if (!cfgRes.ok) return;
+      const cfg = await cfgRes.json();
+      const b = cfg.branding || {};
+      const p = cfg.plans || {};
+      const ff = cfg.feature_flags || {};
+      if ($id("cfgPlatformName")) $id("cfgPlatformName").value = b.platform_name || "MedReference AI";
+      if ($id("cfgAnnAr")) $id("cfgAnnAr").value = b.announcement_ar || "";
+      if ($id("cfgAnnEn")) $id("cfgAnnEn").value = b.announcement_en || "";
+      if ($id("cfgAnnActive")) $id("cfgAnnActive").checked = !!b.announcement_active;
+      if ($id("cfgFreeQuota")) $id("cfgFreeQuota").value = String(p.free_daily_quota || 5);
+      if ($id("cfgProQuota")) $id("cfgProQuota").value = String(p.pro_daily_quota || 200);
+      const fbox = $id("adminFeatureFlagsBox");
+      if (fbox) {
+        fbox.replaceChildren();
+        Object.keys(ff).forEach((k) => {
+          const lbl = document.createElement("label");
+          lbl.className = "check-row";
+          lbl.style.cssText = "margin:0;padding:4px 8px;border:1px solid var(--line);border-radius:8px;font-size:12px";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.dataset.flagKey = k;
+          cb.checked = !!ff[k];
+          const sp = document.createElement("span");
+          sp.textContent = k;
+          lbl.append(cb, sp);
+          fbox.append(lbl);
+        });
+      }
+      if (ovRes.ok && $id("adminSystemHealthBox")) {
+        const ov = await ovRes.json();
+        const h = ov.health || {};
+        const inv = ov.inventory || {};
+        const mod = ov.moderation || {};
+        $id("adminSystemHealthBox").textContent =
+          `RAM: ${h.rss_memory_mb || 0} MB · Users: ${inv.users_total || 0} (Pro ${inv.users_pro || 0}) · Books: ${inv.books_active || 0} (Trash ${inv.books_trashed || 0}) · QBank: ${inv.qbank_total || 0} · Pending Reports: ${mod.pending_feedback || 0}`;
+      }
+      if (audRes.ok && $id("adminAuditLogBox")) {
+        const aud = await audRes.json();
+        const abox = $id("adminAuditLogBox");
+        abox.replaceChildren();
+        (aud.events || []).slice(0, 6).forEach((ev) => {
+          const d = document.createElement("div");
+          d.className = "muted";
+          d.textContent = `• ${ev.action} (${ev.target || "-"}) — ${ev.actor_email || "admin"}`;
+          abox.append(d);
+        });
+      }
+    } catch (_e) {}
+  }
+  details.addEventListener("toggle", () => { if (details.open) loadPlatformAdmin(); });
+  const saveBtn = $id("savePlatformCfgBtn");
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const flags = {};
+      document.querySelectorAll("#adminFeatureFlagsBox input[data-flag-key]").forEach((el) => {
+        flags[el.dataset.flagKey] = !!el.checked;
+      });
+      const csrf = window.csrfToken || "";
+      const res = await fetch("/api/admin/platform-config", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+        body: JSON.stringify({
+          branding: {
+            platform_name: ($id("cfgPlatformName")?.value || "").trim(),
+            announcement_ar: ($id("cfgAnnAr")?.value || "").trim(),
+            announcement_en: ($id("cfgAnnEn")?.value || "").trim(),
+            announcement_active: !!$id("cfgAnnActive")?.checked,
+          },
+          plans: {
+            free_daily_quota: Number($id("cfgFreeQuota")?.value || 5),
+            pro_daily_quota: Number($id("cfgProQuota")?.value || 200),
+          },
+          feature_flags: flags,
+        }),
+      });
+      if (res.ok) loadPlatformAdmin();
+    };
+  }
+  const bkBtn = $id("runFtsBackupBtn");
+  if (bkBtn) {
+    bkBtn.onclick = async () => {
+      const csrf = window.csrfToken || "";
+      await fetch("/api/admin/backup/fts-snapshot", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+        body: "{}",
+      });
+      loadPlatformAdmin();
+    };
+  }
+})();
