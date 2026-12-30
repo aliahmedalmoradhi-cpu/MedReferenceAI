@@ -1003,7 +1003,9 @@ def test_home_page_renders_with_upgrade_elements(env):
     assert 'id="adminUsersBox"' not in refs_section
     assert 'id="createUserForm"' not in refs_section
     # Confirm reference dropdown picker is excluded from clinical, admin, and slides (slides uses multi-ref checkboxes)
-    assert 'const needsPicker = ["ask", "summary", "refs"].includes(mode);' in html
+    assert '/static/medref_core.js?v=' in html
+    core_js = client.get("/static/medref_core.js").get_data(as_text=True)
+    assert 'const needsPicker = ["ask", "summary", "refs"].includes(mode);' in core_js
 
 
 def test_favicon_and_hf_spaces_iframe_headers(env, monkeypatch):
@@ -1509,8 +1511,9 @@ def test_presentation_multi_selected_references_and_editable_pptx_export(env, mo
 
     cover_text = "\n".join(sh.text for sh in prs.slides[0].shapes if sh.has_text_frame)
     assert "التعامل مع قصور القلب الحاد" in cover_text
-    assert "Davidson Heart Failure Chapter" in cover_text
-    assert "ESC HF Private Guideline" in cover_text
+    # Phase 9 design rule: citations/reference names appear ONLY on the final References slide
+    assert "Davidson Heart Failure Chapter" not in cover_text
+    assert "ESC HF Private Guideline" not in cover_text
 
     slide2_text = "\n".join(sh.text for sh in prs.slides[1].shapes if sh.has_text_frame)
     assert "الأعراض والعلامات والتشخيص" in slide2_text

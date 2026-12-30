@@ -9,15 +9,21 @@ Supports:
 from __future__ import annotations
 
 import base64
+import csv
 import gzip
+import html as _html
 import json
 import os
 import re
+import sqlite3
+import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import dataclass
-from io import BytesIO
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from io import BytesIO, StringIO
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import pymupdf as fitz
 
@@ -34,19 +40,46 @@ SUPPORTED_EXTENSIONS: dict[str, tuple[str, str]] = {
         "docx",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ),
+    ".doc": ("doc", "application/msword"),
+    ".pptx": (
+        "pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+    ".xlsx": (
+        "xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    ".epub": ("epub", "application/epub+zip"),
+    ".html": ("html", "text/html"),
+    ".htm": ("html", "text/html"),
+    ".xml": ("xml", "application/xml"),
+    ".sqlite": ("sqlite", "application/vnd.sqlite3"),
+    ".db": ("sqlite", "application/vnd.sqlite3"),
     ".txt": ("text", "text/plain"),
     ".md": ("text", "text/markdown"),
-    ".csv": ("text", "text/csv"),
+    ".csv": ("csv", "text/csv"),
     ".json": ("json", "application/json"),
     ".jsonl": ("json", "application/x-ndjson"),
     ".json.gz": ("json", "application/gzip"),
     ".jsonl.gz": ("json", "application/gzip"),
+    ".sqlite.gz": ("gz", "application/gzip"),
+    ".db.gz": ("gz", "application/gzip"),
+    ".zip": ("zip", "application/zip"),
+    ".gz": ("gz", "application/gzip"),
 }
+
+_FORBIDDEN_ARCHIVE_EXTS = frozenset({
+    ".exe", ".dll", ".so", ".dylib", ".sh", ".bash", ".zsh", ".bat", ".cmd",
+    ".ps1", ".py", ".pyc", ".js", ".mjs", ".cjs", ".vbs", ".jar", ".msi", ".apk", ".com",
+})
 
 MAX_PDF_PAGES = 3000
 MAX_PASSAGES = 12000
 MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
-MAX_GZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_ZIP_UNCOMPRESSED_BYTES = 150 * 1024 * 1024
+MAX_ZIP_MEMBERS = 200
+MAX_ZIP_COMPRESSION_RATIO = 120.0
+MAX_GZIP_UNCOMPRESSED_BYTES = 150 * 1024 * 1024
 MIN_NATIVE_PDF_PAGE_CHARS = 40
 CHUNK_SIZE = 1400
 CHUNK_OVERLAP = 180
@@ -69,6 +102,10 @@ class ProcessedDocument:
     ocr_pages: int = 0
     ocr_skipped_pages: int = 0
     processing_mode: str = "native_text"
+    content_kind: str = "reference"  # reference | question_bank | encyclopedia
+    specialty: str = "General"
+    chapters: list[dict[str, Any]] = field(default_factory=list)
+    structured_questions: list[dict[str, Any]] = field(default_factory=list)
 
 
 def sanitize_filename(filename: str) -> str:
@@ -83,7 +120,7 @@ def detect_file_type(filename: str) -> tuple[str, str, str]:
     clean = sanitize_filename(filename)
     low = clean.lower()
     ext = ""
-    for compound in (".jsonl.gz", ".json.gz"):
+    for compound in (".jsonl.gz", ".json.gz", ".sqlite.gz", ".db.gz"):
         if low.endswith(compound):
             ext = compound
             break
@@ -594,10 +631,16 @@ def _flatten_json_record(record: object, fallback_idx: int) -> tuple[int, str, s
     if isinstance(record.get("choices"), list) and record["choices"]:
         opts = "\n".join(f"{chr(65 + i)}. {str(c).strip()}" for i, c in enumerate(record["choices"][:8]))
         body_parts.append(opts)
-    for key in ("answer", "explanation", "note", "notes", "discussion", "key_points", "bullets"):
+    elif isinstance(record.get("options"), list) and record["options"]:
+        opts = "\n".join(f"{chr(65 + i)}. {str(c).strip()}" for i, c in enumerate(record["options"][:8]))
+        body_parts.append(opts)
+    if record.get("correct") is not None and str(record.get("correct")).strip() != "":
+        body_parts.append(f"Correct Answer: {record.get('correct')}")
+    for key in ("answer", "explanation", "rationale", "note", "notes", "discussion", "key_points", "bullets", "source", "reference"):
         val = record.get(key)
         if isinstance(val, str) and val.strip():
-            body_parts.append(val.strip())
+            prefix = f"{key.title()}: " if key in ("source", "reference", "explanation", "rationale") else ""
+            body_parts.append(f"{prefix}{val.strip()}")
         elif isinstance(val, list):
             joined = "\n".join(f"- {str(x).strip()}" for x in val if str(x).strip())
             if joined:
@@ -612,6 +655,28 @@ def _flatten_json_record(record: object, fallback_idx: int) -> tuple[int, str, s
                 body_parts.append(f"{k}: {v}")
 
     return page_num, label, "\n".join(body_parts).replace("\x00", "").strip()
+
+
+def _extract_structured_mcq(record: object, fallback_idx: int) -> dict[str, Any] | None:
+    """Detect and preserve MCQ JSON structure (stem, choices, correct, explanation, source)."""
+    if not isinstance(record, dict):
+        return None
+    stem = str(record.get("stem") or record.get("question") or "").strip()
+    raw_choices = record.get("choices") if isinstance(record.get("choices"), list) else record.get("options")
+    if not stem or not isinstance(raw_choices, list) or len(raw_choices) < 2:
+        return None
+    choices = [str(c).strip() for c in raw_choices[:8] if str(c).strip()]
+    if len(choices) < 2:
+        return None
+    return {
+        "index": fallback_idx,
+        "stem": stem[:2000],
+        "choices": choices,
+        "correct": record.get("correct") if record.get("correct") is not None else record.get("answer"),
+        "explanation": str(record.get("explanation") or record.get("rationale") or record.get("note") or "").strip()[:3000],
+        "source": str(record.get("source") or record.get("reference") or "").strip()[:300],
+        "page": record.get("page") or record.get("page_number") or fallback_idx,
+    }
 
 
 def _process_json(
@@ -638,7 +703,6 @@ def _process_json(
         try:
             parsed = json.loads(decoded)
         except json.JSONDecodeError:
-            # Tolerate NDJSON uploaded with .json extension
             parsed = None
             for line in decoded.splitlines():
                 s = line.strip()
@@ -655,7 +719,7 @@ def _process_json(
                 records = parsed
             elif isinstance(parsed, dict):
                 container = None
-                for k in ("items", "pages", "sections", "passages", "chunks", "records", "chapters", "entries", "data"):
+                for k in ("questions", "items", "pages", "sections", "passages", "chunks", "records", "chapters", "entries", "data"):
                     if isinstance(parsed.get(k), list) and parsed[k]:
                         container = parsed[k]
                         break
@@ -667,8 +731,12 @@ def _process_json(
                 records = [parsed]
 
     passages: list[tuple[int, str, str]] = []
+    structured_qs: list[dict[str, Any]] = []
     max_page = 0
     for idx, rec in enumerate(records, start=1):
+        mcq = _extract_structured_mcq(rec, idx)
+        if mcq is not None and len(structured_qs) < 5000:
+            structured_qs.append(mcq)
         pnum, label, text = _flatten_json_record(rec, idx)
         if not text:
             continue
@@ -686,6 +754,7 @@ def _process_json(
             "لم يُعثر على نص قابل للفهرسة داخل ملف JSON. / No indexable text found in JSON file."
         )
 
+    content_kind = "question_bank" if len(structured_qs) >= max(1, len(records) // 2) else "reference"
     return ProcessedDocument(
         file_type="json",
         mime_type=mime_type,
@@ -694,7 +763,675 @@ def _process_json(
         pages=max(1, len(records), max_page if max_page <= 10000 else len(records)),
         passages=passages,
         processing_mode="structured_json",
+        content_kind=content_kind,
+        structured_questions=structured_qs,
     )
+
+
+def _validate_zip_archive(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    """Validate ZIP container integrity, reject path traversal, executables, and zip bombs."""
+    infos = zf.infolist()
+    if not infos:
+        raise DocumentProcessingError("الملف المضغوط فارغ. / Archive is empty.")
+    if len(infos) > MAX_ZIP_MEMBERS:
+        raise DocumentProcessingError(
+            f"الملف المضغوط يحتوي على عدد ملفات أكبر من الحد المسموح ({MAX_ZIP_MEMBERS}). / "
+            f"Archive exceeds {MAX_ZIP_MEMBERS} members."
+        )
+    total_uncompressed = 0
+    for info in infos:
+        name = (info.filename or "").replace("\\", "/")
+        if name.startswith("/") or ".." in Path(name).parts:
+            raise DocumentProcessingError("تم رفض الأرشيف لاحتوائه على مسار غير آمن. / Unsafe path in archive.")
+        if info.file_size > MAX_ZIP_UNCOMPRESSED_BYTES:
+            raise DocumentProcessingError("ملف داخل الأرشيف يتجاوز الحد الآمن للحجم. / Archive member too large.")
+        if info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_ZIP_COMPRESSION_RATIO and info.file_size > 5 * 1024 * 1024:
+            raise DocumentProcessingError("تم رفض الأرشيف (نسبة ضغط غير آمنة / Zip Bomb). / Unsafe compression ratio detected.")
+        total_uncompressed += info.file_size
+        if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+            raise DocumentProcessingError("الحجم غير المضغوط للأرشيف يتجاوز الحد المسموح. / Archive uncompressed size exceeds limit.")
+    bad = zf.testzip()
+    if bad is not None:
+        raise DocumentProcessingError(f"الملف المضغوط تالف ({bad}). / Corrupted archive member: {bad}")
+    return infos
+
+
+class _SafeHTMLTextExtractor(HTMLParser):
+    """Strip <script>/<style>/<iframe> completely (zero code execution) and capture headings + text."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._in_heading = False
+        self._heading_buf: list[str] = []
+        self._text_buf: list[str] = []
+        self.sections: list[tuple[str, str]] = []
+        self._cur_heading = ""
+
+    def _flush_section(self) -> None:
+        txt = re.sub(r"\s+", " ", " ".join(self._text_buf)).strip()
+        if txt:
+            self.sections.append((self._cur_heading, txt))
+        self._text_buf.clear()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "iframe", "object", "embed", "noscript"):
+            self._skip_depth += 1
+        elif self._skip_depth == 0 and t in ("h1", "h2", "h3"):
+            self._flush_section()
+            self._in_heading = True
+            self._heading_buf.clear()
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "iframe", "object", "embed", "noscript") and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif self._in_heading and t in ("h1", "h2", "h3"):
+            self._in_heading = False
+            self._cur_heading = re.sub(r"\s+", " ", " ".join(self._heading_buf)).strip()[:110]
+            self._heading_buf.clear()
+        elif self._skip_depth == 0 and t in ("p", "div", "li", "tr", "br"):
+            self._text_buf.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or not data:
+            return
+        if self._in_heading:
+            self._heading_buf.append(data)
+        else:
+            self._text_buf.append(data)
+
+    def finish(self) -> list[tuple[str, str]]:
+        self._flush_section()
+        return self.sections
+
+
+def _process_html(raw: bytes, ext: str, mime_type: str, original_filename: str) -> ProcessedDocument:
+    decoded = _decode_text(raw).replace("\x00", "")
+    parser = _SafeHTMLTextExtractor()
+    parser.feed(decoded)
+    parser.close()
+    sections = parser.finish()
+    passages: list[tuple[int, str, str]] = []
+    for idx, (heading, body) in enumerate(sections, start=1):
+        label = heading or f"Section {idx}"
+        for piece in chunk_text(body, min_chars=15):
+            passages.append((idx, label, piece))
+            if len(passages) > MAX_PASSAGES:
+                raise DocumentProcessingError("ملف HTML كبير جداً. / HTML exceeds maximum indexed passages.")
+    if not passages:
+        raise DocumentProcessingError("لم يُعثر على نص داخل ملف HTML. / No readable text found in HTML.")
+    return ProcessedDocument(
+        file_type="html",
+        mime_type=mime_type,
+        extension=ext,
+        original_filename=original_filename,
+        pages=max(1, len(sections)),
+        passages=passages,
+        processing_mode="native_html",
+    )
+
+
+def _process_xml(raw: bytes, original_filename: str) -> ProcessedDocument:
+    # Block XXE / Billion Laughs DTD declarations before parsing
+    head = raw[:8192].lower()
+    if b"<!doctype" in head or b"<!entity" in head:
+        raise DocumentProcessingError(
+            "تم رفض ملف XML لاحتوائه على تعريفات DTD/ENTITY غير آمنة. / Unsafe XML DTD/ENTITY declaration rejected."
+        )
+    passages: list[tuple[int, str, str]] = []
+    sec_idx = 0
+    buf: list[str] = []
+    cur_label = "XML"
+    try:
+        for _event, elem in ET.iterparse(BytesIO(raw), events=("end",)):
+            tag = elem.tag.split("}", 1)[-1]
+            txt = (elem.text or "").strip()
+            if tag.lower() in ("title", "heading", "chapter", "section", "name") and txt:
+                cur_label = txt[:110]
+            if txt and len(txt) >= 4:
+                buf.append(f"{tag}: {txt}" if len(txt) < 120 else txt)
+            if sum(len(x) for x in buf) >= CHUNK_SIZE:
+                sec_idx += 1
+                joined = "\n".join(buf)
+                buf.clear()
+                for piece in chunk_text(joined, min_chars=15):
+                    passages.append((sec_idx, cur_label, piece))
+                    if len(passages) > MAX_PASSAGES:
+                        raise DocumentProcessingError("ملف XML كبير جداً. / XML exceeds maximum indexed passages.")
+            elem.clear()
+    except ET.ParseError:
+        raise DocumentProcessingError("ملف XML غير صالح أو تالف. / Invalid or malformed XML file.") from None
+    if buf:
+        sec_idx += 1
+        for piece in chunk_text("\n".join(buf), min_chars=15):
+            passages.append((sec_idx, cur_label, piece))
+    if not passages:
+        raise DocumentProcessingError("لم يُعثر على نص داخل ملف XML. / No readable text found in XML.")
+    return ProcessedDocument(
+        file_type="xml",
+        mime_type="application/xml",
+        extension=".xml",
+        original_filename=original_filename,
+        pages=max(1, sec_idx),
+        passages=passages,
+        processing_mode="streaming_xml",
+    )
+
+
+def _process_csv(raw: bytes, original_filename: str) -> ProcessedDocument:
+    decoded = _decode_text(raw).replace("\x00", "")
+    reader = csv.reader(StringIO(decoded))
+    rows_iter = iter(reader)
+    headers = next(rows_iter, None)
+    if not headers:
+        raise DocumentProcessingError("ملف CSV فارغ. / CSV file is empty.")
+    headers = [h.strip() for h in headers]
+    passages: list[tuple[int, str, str]] = []
+    structured_qs: list[dict[str, Any]] = []
+    buf: list[str] = []
+    page_num = 0
+    for row_idx, row in enumerate(rows_iter, start=1):
+        if not any(c.strip() for c in row):
+            continue
+        rec = {headers[i]: row[i].strip() for i in range(min(len(headers), len(row))) if headers[i]}
+        mcq = _extract_structured_mcq(
+            {
+                "stem": rec.get("stem") or rec.get("question") or rec.get("Question"),
+                "choices": [rec.get(k) for k in ("A", "B", "C", "D", "E", "option_a", "option_b", "option_c", "option_d") if rec.get(k)],
+                "correct": rec.get("correct") or rec.get("answer") or rec.get("Answer"),
+                "explanation": rec.get("explanation") or rec.get("note") or rec.get("Explanation"),
+                "source": rec.get("source") or rec.get("reference") or "",
+            },
+            row_idx,
+        )
+        if mcq:
+            structured_qs.append(mcq)
+        line = " | ".join(f"{k}: {v}" for k, v in rec.items() if v)
+        if line:
+            buf.append(line)
+        if len(buf) >= 25 or sum(len(x) for x in buf) >= CHUNK_SIZE:
+            page_num += 1
+            for piece in chunk_text("\n".join(buf), min_chars=15):
+                passages.append((page_num, f"Rows {max(1, row_idx - len(buf) + 1)}-{row_idx}", piece))
+            buf.clear()
+            if len(passages) > MAX_PASSAGES:
+                break
+    if buf:
+        page_num += 1
+        for piece in chunk_text("\n".join(buf), min_chars=15):
+            passages.append((page_num, f"Section {page_num}", piece))
+    if not passages:
+        raise DocumentProcessingError("لم يُعثر على بيانات في ملف CSV. / No indexable rows in CSV.")
+    return ProcessedDocument(
+        file_type="csv",
+        mime_type="text/csv",
+        extension=".csv",
+        original_filename=original_filename,
+        pages=max(1, page_num),
+        passages=passages,
+        processing_mode="streaming_csv",
+        content_kind="question_bank" if structured_qs else "reference",
+        structured_questions=structured_qs,
+    )
+
+
+def _process_xlsx(raw: bytes, original_filename: str) -> ProcessedDocument:
+    """Stream-parse .xlsx directly via zipfile + XML iterparse with zero extra dependencies."""
+    try:
+        zf = zipfile.ZipFile(BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise DocumentProcessingError("ملف Excel (.xlsx) غير صالح أو تالف. / Invalid or corrupted XLSX file.") from None
+    with zf:
+        _validate_zip_archive(zf)
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            with zf.open("xl/sharedStrings.xml") as ss_f:
+                for _ev, elem in ET.iterparse(ss_f, events=("end",)):
+                    if elem.tag.endswith("}si") or elem.tag == "si":
+                        shared_strings.append("".join(elem.itertext()).strip())
+                        elem.clear()
+        sheet_names = sorted(n for n in zf.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n))
+        if not sheet_names:
+            raise DocumentProcessingError("ملف XLSX لا يحتوي على أوراق عمل. / XLSX contains no worksheets.")
+        passages: list[tuple[int, str, str]] = []
+        for s_idx, s_name in enumerate(sheet_names, start=1):
+            headers: list[str] = []
+            buf: list[str] = []
+            with zf.open(s_name) as sf:
+                for _ev, elem in ET.iterparse(sf, events=("end",)):
+                    if elem.tag.endswith("}row") or elem.tag == "row":
+                        vals: list[str] = []
+                        for c in elem:
+                            t_attr = c.attrib.get("t", "")
+                            v_el = next((ch for ch in c if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                            is_el = next((ch for ch in c if ch.tag.endswith("}is") or ch.tag == "is"), None)
+                            val = ""
+                            if t_attr == "s" and v_el is not None and (v_el.text or "").isdecimal():
+                                si = int(v_el.text)
+                                val = shared_strings[si] if 0 <= si < len(shared_strings) else ""
+                            elif t_attr == "inlineStr" and is_el is not None:
+                                val = "".join(is_el.itertext()).strip()
+                            elif v_el is not None and v_el.text:
+                                val = v_el.text.strip()
+                            vals.append(val)
+                        if any(vals):
+                            if not headers:
+                                headers = vals
+                            else:
+                                line = " | ".join(
+                                    f"{headers[i]}: {vals[i]}" if i < len(headers) and headers[i] else vals[i]
+                                    for i in range(len(vals))
+                                    if vals[i]
+                                )
+                                if line:
+                                    buf.append(line)
+                        if sum(len(x) for x in buf) >= CHUNK_SIZE:
+                            for piece in chunk_text("\n".join(buf), min_chars=15):
+                                passages.append((s_idx, f"Sheet {s_idx}", piece))
+                            buf.clear()
+                        elem.clear()
+            if buf:
+                for piece in chunk_text("\n".join(buf), min_chars=15):
+                    passages.append((s_idx, f"Sheet {s_idx}", piece))
+    if not passages:
+        raise DocumentProcessingError("لم يُعثر على بيانات نصية داخل ملف XLSX. / No readable text found in XLSX.")
+    return ProcessedDocument(
+        file_type="xlsx",
+        mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        extension=".xlsx",
+        original_filename=original_filename,
+        pages=max(1, len(sheet_names)),
+        passages=passages,
+        processing_mode="streaming_xlsx",
+    )
+
+
+def _process_pptx(raw: bytes, original_filename: str) -> ProcessedDocument:
+    """Extract text, tables, and speaker notes directly from .pptx without PDF conversion."""
+    try:
+        with zipfile.ZipFile(BytesIO(raw)) as zf:
+            _validate_zip_archive(zf)
+    except zipfile.BadZipFile:
+        raise DocumentProcessingError("ملف PowerPoint (.pptx) غير صالح أو تالف. / Invalid or corrupted PPTX file.") from None
+    try:
+        from pptx import Presentation
+    except ImportError as exc:
+        raise DocumentProcessingError("مكتبة PowerPoint غير متوفرة. / python-pptx unavailable.") from exc
+    prs = Presentation(BytesIO(raw))
+    passages: list[tuple[int, str, str]] = []
+    for idx, slide in enumerate(prs.slides, start=1):
+        title_txt = ""
+        parts: list[str] = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                txt = "\n".join(p.text.strip() for p in shape.text_frame.paragraphs if p.text.strip())
+                if txt:
+                    if not title_txt and shape == slide.shapes.title:
+                        title_txt = txt.splitlines()[0][:100]
+                    parts.append(txt)
+            if shape.has_table:
+                for row in shape.table.rows:
+                    rtxt = " | ".join(c.text.strip() for c in row.cells if c.text.strip())
+                    if rtxt:
+                        parts.append(rtxt)
+        if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+            ntxt = slide.notes_slide.notes_text_frame.text.strip()
+            if ntxt:
+                parts.append(f"Notes: {ntxt}")
+        body = "\n".join(parts).replace("\x00", "").strip()
+        if not body:
+            continue
+        label = f"Slide {idx}: {title_txt}" if title_txt else f"Slide {idx}"
+        for piece in chunk_text(body, min_chars=12):
+            passages.append((idx, label[:110], piece))
+            if len(passages) > MAX_PASSAGES:
+                break
+    if not passages:
+        raise DocumentProcessingError("لم يُعثر على نص داخل ملف العرض التقديمي (.pptx). / No readable text found in PPTX.")
+    return ProcessedDocument(
+        file_type="pptx",
+        mime_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        extension=".pptx",
+        original_filename=original_filename,
+        pages=max(1, len(prs.slides)),
+        passages=passages,
+        processing_mode="native_pptx",
+    )
+
+
+def _process_epub(raw: bytes, original_filename: str) -> ProcessedDocument:
+    """Parse .epub chapters directly in original format with zip-bomb and XSS/script protection."""
+    try:
+        zf = zipfile.ZipFile(BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise DocumentProcessingError("ملف EPUB غير صالح أو تالف. / Invalid or corrupted EPUB file.") from None
+    passages: list[tuple[int, str, str]] = []
+    chap_count = 0
+    with zf:
+        _validate_zip_archive(zf)
+        html_members = sorted(
+            n for n in zf.namelist()
+            if n.lower().endswith((".xhtml", ".html", ".htm")) and not Path(n).name.startswith(".")
+        )
+        if not html_members:
+            raise DocumentProcessingError("ملف EPUB لا يحتوي على فصول قابلة للقراءة. / EPUB has no readable chapters.")
+        for member in html_members:
+            data = zf.read(member)
+            parser = _SafeHTMLTextExtractor()
+            parser.feed(_decode_text(data).replace("\x00", ""))
+            parser.close()
+            sections = parser.finish()
+            if not sections:
+                continue
+            chap_count += 1
+            for heading, body in sections:
+                label = heading or f"Chapter {chap_count}"
+                for piece in chunk_text(body, min_chars=15):
+                    passages.append((chap_count, label[:110], piece))
+                    if len(passages) > MAX_PASSAGES:
+                        break
+            if len(passages) > MAX_PASSAGES:
+                break
+    if not passages:
+        raise DocumentProcessingError("لم يُعثر على نص داخل ملف EPUB. / No readable text found in EPUB.")
+    return ProcessedDocument(
+        file_type="epub",
+        mime_type="application/epub+zip",
+        extension=".epub",
+        original_filename=original_filename,
+        pages=max(1, chap_count),
+        passages=passages,
+        processing_mode="native_epub",
+    )
+
+
+def _process_doc(raw: bytes, original_filename: str) -> ProcessedDocument:
+    """Safe read-only text extraction for legacy .doc (zero macro/OLE execution); auto-routes renamed .docx."""
+    if raw[:4] == b"PK\x03\x04":
+        return _process_docx(raw, original_filename)
+    # Extract readable UTF-16LE (Word binary text stream) and UTF-8/ASCII runs safely without executing anything
+    texts: list[str] = []
+    try:
+        utf16_runs = re.findall(rb"(?:[\x20-\x7e\x0a\x0d]\x00|[\x00-\xff][\x06]){12,}", raw)
+        for run in utf16_runs:
+            decoded = run.decode("utf-16le", errors="ignore").strip()
+            if len(decoded) >= 12:
+                texts.append(decoded)
+    except Exception:
+        pass
+    if not texts:
+        ascii_runs = re.findall(rb"[\x20-\x7e\r\n\t]{16,}", raw)
+        for run in ascii_runs:
+            s = run.decode("latin-1", errors="ignore").strip()
+            if len(s) >= 16 and not s.startswith(("Root Entry", "WordDocument", "Microsoft")):
+                texts.append(s)
+    joined = re.sub(r"\s+", " ", "\n".join(texts)).strip()
+    if len(joined) < 20:
+        raise DocumentProcessingError(
+            "تعذّر استخراج نص مقروء من ملف .doc القديم؛ يُفضّل حفظه بصيغة .docx. / "
+            "Could not extract readable text from legacy .doc file; please save as .docx."
+        )
+    passages = [(idx, f"Section {idx}", piece) for idx, piece in enumerate(chunk_text(joined, min_chars=15), start=1)]
+    return ProcessedDocument(
+        file_type="doc",
+        mime_type="application/msword",
+        extension=".doc",
+        original_filename=original_filename,
+        pages=max(1, len(passages)),
+        passages=passages,
+        processing_mode="native_doc_safe",
+    )
+
+
+def _process_sqlite(raw: bytes, ext: str, original_filename: str) -> ProcessedDocument:
+    """Validate SQLite magic header & PRAGMA quick_check, then stream rows read-only with guaranteed temp cleanup."""
+    if len(raw) < 100 or not raw.startswith(b"SQLite format 3\x00"):
+        raise DocumentProcessingError(
+            "ملف قاعدة البيانات SQLite/DB غير صالح أو تالف. / Invalid SQLite database header."
+        )
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="medref_sqlite_", suffix=".sqlite", delete=False) as tf:
+            tf.write(raw)
+            tmp_path = Path(tf.name)
+        conn = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            chk = conn.execute("PRAGMA quick_check").fetchone()
+            if not chk or str(chk[0]).lower() != "ok":
+                raise DocumentProcessingError("فشل فحص سلامة قاعدة بيانات SQLite. / SQLite integrity check failed.")
+            tables = [
+                r["name"]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                    "AND name NOT LIKE '%_data' AND name NOT LIKE '%_idx' AND name NOT LIKE '%_docsize' AND name NOT LIKE '%_config'"
+                ).fetchall()
+            ]
+            if not tables:
+                raise DocumentProcessingError("قاعدة بيانات SQLite فارغة. / SQLite database contains no tables.")
+            passages: list[tuple[int, str, str]] = []
+            structured_qs: list[dict[str, Any]] = []
+            enc_hits = 0
+            rec_idx = 0
+            for tbl in tables[:20]:
+                cols = [r["name"] for r in conn.execute(f'PRAGMA table_info("{tbl.replace(chr(34), "")}")').fetchall()]
+                if not cols:
+                    continue
+                low_cols = {c.lower() for c in cols}
+                if {"source", "title"} & low_cols and {"content", "body", "text", "html"} & low_cols:
+                    enc_hits += 1
+                cur = conn.execute(f'SELECT * FROM "{tbl.replace(chr(34), "")}"')
+                while len(passages) < MAX_PASSAGES:
+                    batch = cur.fetchmany(200)
+                    if not batch:
+                        break
+                    for row in batch:
+                        rec_idx += 1
+                        rd = {k: row[k] for k in cols if row[k] is not None and not isinstance(row[k], (bytes, bytearray))}
+                        mcq = _extract_structured_mcq(rd, rec_idx)
+                        if mcq and len(structured_qs) < 5000:
+                            structured_qs.append(mcq)
+                        pnum, label, text = _flatten_json_record(rd, rec_idx)
+                        if "<" in text and ">" in text:
+                            text = _html.unescape(re.sub(r"<[^>]+>", " ", text))
+                            text = re.sub(r"\s+", " ", text).strip()
+                        if not text:
+                            continue
+                        for piece in chunk_text(text, min_chars=15):
+                            passages.append((pnum, f"{tbl} · {label}"[:110], piece))
+                            if len(passages) >= MAX_PASSAGES:
+                                break
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError:
+        raise DocumentProcessingError("قاعدة بيانات SQLite تالفة أو غير صالحة. / Corrupted SQLite database.") from None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    if not passages:
+        raise DocumentProcessingError("لم يُعثر على نصوص قابلة للفهرسة داخل قاعدة بيانات SQLite. / No readable text in SQLite DB.")
+    kind = "question_bank" if structured_qs else ("encyclopedia" if enc_hits > 0 else "reference")
+    return ProcessedDocument(
+        file_type="sqlite",
+        mime_type="application/vnd.sqlite3",
+        extension=ext,
+        original_filename=original_filename,
+        pages=max(1, rec_idx),
+        passages=passages,
+        processing_mode="streaming_sqlite",
+        content_kind=kind,
+        structured_questions=structured_qs,
+    )
+
+
+def _process_zip(
+    raw: bytes,
+    original_filename: str,
+    *,
+    gemini_request: Callable[[str, str, dict], dict] | None = None,
+    enable_ocr: bool = False,
+    max_ocr_pages: int = 10,
+) -> ProcessedDocument:
+    """Safely validate and ingest supported documents inside a .zip archive (zero code execution)."""
+    try:
+        zf = zipfile.ZipFile(BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise DocumentProcessingError("ملف ZIP غير صالح أو تالف. / Invalid or corrupted ZIP archive.") from None
+    passages: list[tuple[int, str, str]] = []
+    structured_qs: list[dict[str, Any]] = []
+    kinds: list[str] = []
+    page_offset = 0
+    with zf:
+        infos = _validate_zip_archive(zf)
+        for info in infos:
+            if info.is_dir():
+                continue
+            member_name = sanitize_filename(info.filename)
+            if member_name.startswith(".") or "__MACOSX" in info.filename:
+                continue
+            m_ext = Path(member_name).suffix.lower()
+            if m_ext in _FORBIDDEN_ARCHIVE_EXTS:
+                raise DocumentProcessingError(
+                    f"تم رفض الأرشيف لاحتوائه على ملف تنفيذي أو برمجي غير مسموح ({member_name}). / "
+                    f"Executable/script file rejected inside archive: {member_name}"
+                )
+            try:
+                detect_file_type(member_name)
+            except DocumentProcessingError:
+                continue
+            if m_ext == ".zip":
+                continue  # Prevent recursive zip nesting
+            member_bytes = zf.read(info)
+            if not member_bytes:
+                continue
+            sub_doc = process_uploaded_file(
+                member_bytes,
+                member_name,
+                gemini_request=gemini_request,
+                enable_ocr=enable_ocr,
+                max_ocr_pages=max_ocr_pages,
+            )
+            kinds.append(sub_doc.content_kind)
+            structured_qs.extend(sub_doc.structured_questions[:1000])
+            for pnum, slabel, body in sub_doc.passages:
+                passages.append((page_offset + pnum, f"{member_name} · {slabel}"[:110], body))
+                if len(passages) >= MAX_PASSAGES:
+                    break
+            page_offset += max(1, sub_doc.pages)
+            if len(passages) >= MAX_PASSAGES:
+                break
+    if not passages:
+        raise DocumentProcessingError("لم يُعثر على ملفات طبية مدعومة داخل الأرشيف المضغوط. / No supported documents found in ZIP.")
+    dominant_kind = "question_bank" if "question_bank" in kinds else ("encyclopedia" if "encyclopedia" in kinds else "reference")
+    return ProcessedDocument(
+        file_type="zip",
+        mime_type="application/zip",
+        extension=".zip",
+        original_filename=original_filename,
+        pages=max(1, page_offset),
+        passages=passages,
+        processing_mode="archive_zip_safe",
+        content_kind=dominant_kind,
+        structured_questions=structured_qs[:5000],
+    )
+
+
+def _process_gz(
+    raw: bytes,
+    ext: str,
+    original_filename: str,
+    *,
+    gemini_request: Callable[[str, str, dict], dict] | None = None,
+    enable_ocr: bool = False,
+    max_ocr_pages: int = 10,
+) -> ProcessedDocument:
+    """Safely gunzip with bomb guard and route inner format directly without converting to PDF."""
+    decompressed = _decompress_gzip_bounded(raw)
+    inner_name = original_filename[:-3] if original_filename.lower().endswith(".gz") else f"{original_filename}.txt"
+    if decompressed.startswith(b"SQLite format 3\x00"):
+        return _process_sqlite(decompressed, ext, original_filename)
+    try:
+        detect_file_type(inner_name)
+    except DocumentProcessingError:
+        inner_name = f"{Path(inner_name).stem or 'document'}.txt"
+    sub = process_uploaded_file(
+        decompressed,
+        inner_name,
+        gemini_request=gemini_request,
+        enable_ocr=enable_ocr,
+        max_ocr_pages=max_ocr_pages,
+    )
+    sub.extension = ext
+    sub.original_filename = original_filename
+    sub.mime_type = "application/gzip"
+    return sub
+
+
+_SPECIALTY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Cardiology", ("hypertension", "heart failure", "atrial fibrillation", "myocardial infarction", "stemi", "ecg", "arrhythmia", "valvular", "القلب", "الضغط")),
+    ("Endocrinology", ("diabetes", "ketoacidosis", "thyroid", "adrenal", "pituitary", "cushing", "hba1c", "insulin", "السكري", "الغدة الدرقية")),
+    ("Pulmonology", ("pneumonia", "asthma", "copd", "pulmonary embolism", "pleural", "bronch", "spirometry", "الربو", "الرئة")),
+    ("Nephrology", ("chronic kidney", "acute kidney", "glomerulonephritis", "dialysis", "creatinine", "nephrotic", "الكلى")),
+    ("Neurology", ("stroke", "seizure", "epilepsy", "meningitis", "parkinson", "multiple sclerosis", "migraine", "الأعصاب", "الجلطة الدماغية")),
+    ("Gastroenterology", ("cirrhosis", "ascites", "portal hypertension", "hepatitis", "pancreatitis", "ulcerative colitis", "crohn", "peptic ulcer", "الكبد", "الجهاز الهضمي")),
+    ("Hematology", ("anemia", "leukemia", "lymphoma", "thrombocytopenia", "coagulation", "warfarin", "heparin", "الدم", "فقر الدم")),
+    ("Infectious Disease", ("sepsis", "tuberculosis", "hiv", "antibiotic", "endocarditis", "malaria", "العدوى", "المضادات")),
+    ("Pharmacology", ("lexidrug", "lexicomp", "pharmacology", "dosing", "half-life", "contraindication", "drug interaction", "الأدوية", "الجرعات")),
+    ("Internal Medicine", ("harrison", "davidson", "uptodate", "amboss", "bmj", "internal medicine", "arab board", "mrcp", "الباطنة")),
+)
+
+
+def classify_document_content(doc: ProcessedDocument) -> tuple[str, str]:
+    """Auto-detect (content_kind, specialty) from filename, headings, and sampled passage text."""
+    sample = (
+        f"{doc.original_filename} "
+        + " ".join(lbl for _, lbl, _ in doc.passages[:20])
+        + " "
+        + " ".join(body[:300] for _, _, body in doc.passages[:12])
+    ).lower()
+
+    kind = doc.content_kind
+    if kind == "reference":
+        if any(k in sample for k in ("uptodate", "amboss", "bmj best practice", "lexidrug", "lexicomp")):
+            kind = "encyclopedia"
+        elif any(k in sample for k in ("arab board", "yemen board", "mrcp", "qbank", "question bank", "mcq", "بنك أسئلة", "بنك اسئلة", "بورد عربي")):
+            kind = "question_bank"
+
+    specialty = "General"
+    best_hits = 0
+    for spec_name, keywords in _SPECIALTY_KEYWORDS:
+        hits = sum(1 for kw in keywords if kw in sample)
+        if hits > best_hits:
+            best_hits = hits
+            specialty = spec_name
+    return kind, specialty
+
+
+def extract_chapters_outline(passages: list[tuple[int, str, str]], max_chapters: int = 80) -> list[dict[str, Any]]:
+    """Build a concise chapter/section outline with start/end page ranges for chapter summarization."""
+    chapters: list[dict[str, Any]] = []
+    for pnum, label, _body in passages:
+        clean_lbl = (label or f"Page {pnum}").strip()[:110]
+        if chapters and chapters[-1]["label"] == clean_lbl:
+            chapters[-1]["end_page"] = max(chapters[-1]["end_page"], int(pnum))
+            chapters[-1]["chunks"] += 1
+        else:
+            if len(chapters) >= max_chapters:
+                break
+            chapters.append({
+                "index": len(chapters) + 1,
+                "label": clean_lbl,
+                "start_page": int(pnum),
+                "end_page": int(pnum),
+                "chunks": 1,
+            })
+    return chapters
 
 
 def process_uploaded_file(
@@ -705,13 +1442,14 @@ def process_uploaded_file(
     enable_ocr: bool = True,
     max_ocr_pages: int | None = None,
 ) -> ProcessedDocument:
-    """Validate and extract searchable passages from any supported medical file."""
+    """Validate and extract searchable passages from any supported medical file in its native format."""
     clean_name = sanitize_filename(filename)
     ext, file_type, mime_type = detect_file_type(clean_name)
-    if not raw or len(raw) > 50 * 1024 * 1024:
+    max_bytes = max(50, min(500, int(os.getenv("MAX_RESUMABLE_UPLOAD_MB", "200")))) * 1024 * 1024
+    if not raw or len(raw) > max_bytes:
         raise DocumentProcessingError(
-            "الملف فارغ أو يتجاوز الحد الأقصى (50 ميغابايت). / "
-            "File is empty or exceeds the 50 MB limit."
+            f"الملف فارغ أو يتجاوز الحد الأقصى ({max_bytes // (1024 * 1024)} ميغابايت). / "
+            f"File is empty or exceeds the {max_bytes // (1024 * 1024)} MB limit."
         )
     ocr_cap = (
         max_ocr_pages
@@ -719,23 +1457,36 @@ def process_uploaded_file(
         else max(1, min(200, int(os.getenv("OCR_MAX_PAGES", "30"))))
     )
     if file_type == "pdf":
-        return _process_pdf(
-            raw,
-            clean_name,
-            gemini_request=gemini_request,
-            enable_ocr=enable_ocr,
-            max_ocr_pages=ocr_cap,
-        )
-    if file_type == "image":
-        return _process_image(
-            raw,
-            ext,
-            mime_type,
-            clean_name,
-            gemini_request=gemini_request,
-        )
-    if file_type == "docx":
-        return _process_docx(raw, clean_name)
-    if file_type == "json":
-        return _process_json(raw, ext, mime_type, clean_name)
-    return _process_text(raw, ext, mime_type, clean_name)
+        doc = _process_pdf(raw, clean_name, gemini_request=gemini_request, enable_ocr=enable_ocr, max_ocr_pages=ocr_cap)
+    elif file_type == "image":
+        doc = _process_image(raw, ext, mime_type, clean_name, gemini_request=gemini_request)
+    elif file_type == "docx":
+        doc = _process_docx(raw, clean_name)
+    elif file_type == "doc":
+        doc = _process_doc(raw, clean_name)
+    elif file_type == "pptx":
+        doc = _process_pptx(raw, clean_name)
+    elif file_type == "xlsx":
+        doc = _process_xlsx(raw, clean_name)
+    elif file_type == "epub":
+        doc = _process_epub(raw, clean_name)
+    elif file_type == "html":
+        doc = _process_html(raw, ext, mime_type, clean_name)
+    elif file_type == "xml":
+        doc = _process_xml(raw, clean_name)
+    elif file_type == "csv":
+        doc = _process_csv(raw, clean_name)
+    elif file_type == "sqlite":
+        doc = _process_sqlite(raw, ext, clean_name)
+    elif file_type == "zip":
+        doc = _process_zip(raw, clean_name, gemini_request=gemini_request, enable_ocr=enable_ocr, max_ocr_pages=ocr_cap)
+    elif file_type == "gz":
+        doc = _process_gz(raw, ext, clean_name, gemini_request=gemini_request, enable_ocr=enable_ocr, max_ocr_pages=ocr_cap)
+    elif file_type == "json":
+        doc = _process_json(raw, ext, mime_type, clean_name)
+    else:
+        doc = _process_text(raw, ext, mime_type, clean_name)
+
+    doc.content_kind, doc.specialty = classify_document_content(doc)
+    doc.chapters = extract_chapters_outline(doc.passages)
+    return doc
