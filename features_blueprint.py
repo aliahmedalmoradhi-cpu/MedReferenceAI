@@ -65,19 +65,112 @@ def _extract_json_obj(raw: str) -> dict:
     return {}
 
 
-def _parse_answer_letter(val, num_choices: int) -> int:
+_ARABIC_CHOICE_MAP = {"أ": 0, "ا": 0, "إ": 0, "آ": 0, "ب": 1, "ج": 2, "د": 3, "ه": 4, "هـ": 4, "و": 5, "ز": 6, "ح": 7}
+_ANSWER_KEYS = (
+    "correct", "correct_index", "answer_index", "correct_answer", "correctAnswer",
+    "correct_option", "correctOption", "correct_letter", "answer_letter",
+    "answer", "right_answer", "rightAnswer", "key", "ans", "solution",
+)
+_GENERIC_CHAPTER_NAMES = frozenset({
+    "", "all", "auto", "general", "misc", "mixed", "unknown", "none", "null", "default",
+    "book", "bank", "qbank", "internal medicine", "medicine", "general medicine",
+    "general internal medicine", "harrison", "harrison's", "harrisons", "harrison's internal medicine",
+    "harrisons internal medicine", "هاريسون", "بنك هاريسون", "الباطنة العامة", "عام", "الكل",
+})
+
+
+def _strip_choice_prefix(text: str) -> str:
+    return re.sub(r"^\s*[\(\[]?[A-Ha-h0-9أإآابجدهوزح][\)\.\:\-\]]\s*", "", str(text or "")).strip().lower()
+
+
+def _parse_answer_letter(val, num_choices: int, choices: list[str] | None = None) -> int:
+    if isinstance(val, bool) or val is None or num_choices <= 0:
+        return -1
     if isinstance(val, int):
         return val if 0 <= val < num_choices else -1
-    s = str(val or "").strip().upper()
-    if not s:
+    s_raw = str(val).strip()
+    if not s_raw:
         return -1
-    if s.isdecimal():
-        idx = int(s)
+    # 1. Exact choice text match first (prevents e.g. "Beta blocker" from matching letter 'B')
+    if choices:
+        norm_val = _strip_choice_prefix(s_raw)
+        if len(norm_val) >= 2:
+            for idx, ch in enumerate(choices[:num_choices]):
+                if _strip_choice_prefix(ch) == norm_val or str(ch).strip().lower() == s_raw.lower():
+                    return idx
+    # 2. Pure integer string
+    if s_raw.isdecimal():
+        idx = int(s_raw)
         return idx if 0 <= idx < num_choices else -1
-    if s[0] in "ABCDEFGH":
-        idx = "ABCDEFGH".index(s[0])
+    # 3. Single Arabic letter (or "الإجابة: ب")
+    if s_raw in _ARABIC_CHOICE_MAP:
+        idx = _ARABIC_CHOICE_MAP[s_raw]
         return idx if idx < num_choices else -1
+    # 4. Bare or parenthesized English letter: "B", "(B)", "[B]", "B.", "B)", "Option B", "Answer: B"
+    m = re.match(r"^\s*(?:(?:correct\s*)?(?:answer|option|choice|key)\s*[:=\-]?\s*)?[\(\[]?([A-Ha-h])[\)\]\.\:\-]?\s*(?:$|[\)\.\:\-\s])", s_raw, re.I)
+    if m:
+        idx = "ABCDEFGH".index(m.group(1).upper())
+        if idx < num_choices:
+            return idx
+    m_ar = re.search(r"(?:الإجابة(?:\s*الصحيحة)?|الجواب(?:\s*الصحيح)?|الخيار)?\s*[:=\-]?\s*[\(\[]?([أإآابجدهو])(?:ـ)?[\)\]\.\:\-]?(?:\s|$)", s_raw)
+    if m_ar and m_ar.group(1) in _ARABIC_CHOICE_MAP:
+        idx = _ARABIC_CHOICE_MAP[m_ar.group(1)]
+        if idx < num_choices:
+            return idx
     return -1
+
+
+def _normalize_choice_list(raw_opts) -> tuple[list[str], int]:
+    """Normalize choices from list[str], dict, or list[dict], returning (choices, embedded_correct_idx)."""
+    embedded_correct = -1
+    if isinstance(raw_opts, dict):
+        items = [raw_opts[k] for k in sorted(raw_opts.keys())]
+    elif isinstance(raw_opts, list):
+        items = raw_opts
+    else:
+        return [], -1
+    opts: list[str] = []
+    for it in items:
+        if isinstance(it, dict):
+            txt = str(it.get("text") or it.get("option") or it.get("choice") or it.get("label") or it.get("value") or "").strip()[:3000]
+            if txt:
+                if it.get("is_correct") or it.get("correct") or it.get("isCorrect"):
+                    embedded_correct = len(opts)
+                opts.append(txt)
+        else:
+            txt = str(it or "").strip()[:3000]
+            if txt:
+                opts.append(txt)
+        if len(opts) >= 8:
+            break
+    return opts, embedded_correct
+
+
+def _extract_correct_index(r: dict, opts: list[str], embedded_correct: int, note: str) -> int:
+    if 0 <= embedded_correct < len(opts):
+        return embedded_correct
+    for k in _ANSWER_KEYS:
+        if k in r and r.get(k) is not None and str(r.get(k)).strip() != "":
+            idx = _parse_answer_letter(r.get(k), len(opts), choices=opts)
+            if idx >= 0:
+                return idx
+    if note:
+        m = re.search(r"(?:correct\s*answer|answer|key|الإجابة\s*الصحيحة|الجواب\s*الصحيح)\s*[:=\-]?\s*[\(\[]?([A-Ha-h]|أ|ب|ج|د|هـ?)[\)\]]?(?:\b|\s|$)", note, re.I)
+        if m:
+            idx = _parse_answer_letter(m.group(1), len(opts), choices=opts)
+            if idx >= 0:
+                return idx
+    return -1
+
+
+def _is_generic_chapter(name: str, bank_name: str = "") -> bool:
+    low = (name or "").strip().lower()
+    if not low or low in _GENERIC_CHAPTER_NAMES or low.isdecimal():
+        return True
+    b_low = (bank_name or "").strip().lower()
+    if b_low and (low == b_low or low in b_low or b_low in low):
+        return True
+    return False
 
 
 def register_v1_features(
@@ -854,22 +947,44 @@ Return ONLY valid JSON:
     @bp.get("/api/exams/bank-chapters")
     @require_auth(pro=True)
     def exams_bank_chapters(user_row):
-        """Return organized chapters/sections for a specific Question Bank so full-bank uploads browse cleanly by chapter."""
+        """Return organized chapters/sections for a specific Question Bank, auto-classifying un-split banks (e.g. Harrison)."""
         bank_raw = (request.args.get("bank") or "").strip()
         if not bank_raw:
             return jsonify(error="Bank name is required"), 400
         category = str(request.args.get("category") or "bank").strip().lower()
         if category not in VALID_EXAM_CATEGORIES:
             category = "bank"
+        chap_sql = (
+            "SELECT COALESCE(NULLIF(chapter,''), NULLIF(system_name,''), NULLIF(subject,''), 'General Internal Medicine') AS chapter, "
+            "count(*) AS total FROM bank_items "
+            "WHERE COALESCE(category,'bank')=%s AND bank=%s "
+            "GROUP BY 1 ORDER BY total DESC, 1 ASC"
+        )
         with db_fn() as conn:
-            chapters = conn.execute(
-                "SELECT COALESCE(NULLIF(chapter,''), NULLIF(system_name,''), NULLIF(subject,''), 'General Internal Medicine') AS chapter, "
-                "count(*) AS total FROM bank_items "
-                "WHERE COALESCE(category,'bank')=%s AND bank=%s "
-                "GROUP BY 1 ORDER BY total DESC, 1 ASC",
-                (category, bank_raw),
-            ).fetchall()
-        total = sum(int(c["total"] or 0) for c in chapters)
+            chapters = conn.execute(chap_sql, (category, bank_raw)).fetchall()
+            total = sum(int(c["total"] or 0) for c in chapters)
+            # If an already-uploaded bank (e.g. Harrison) is lumped into 1 generic chapter, auto-split it now!
+            if total >= 4 and len(chapters) <= 1 and (not chapters or _is_generic_chapter(chapters[0]["chapter"], bank_raw)):
+                rows_to_split = conn.execute(
+                    "SELECT id, stem, choices, note, subject, topic, chapter FROM bank_items "
+                    "WHERE COALESCE(category,'bank')=%s AND bank=%s",
+                    (category, bank_raw),
+                ).fetchall()
+                for r in rows_to_split:
+                    opts = r.get("choices") or []
+                    opts_txt = " ".join(str(o) for o in opts) if isinstance(opts, list) else ""
+                    hint = ""
+                    for cand in (r.get("chapter"), r.get("topic"), r.get("subject")):
+                        if cand and not _is_generic_chapter(str(cand), bank_raw):
+                            hint = str(cand)
+                            break
+                    sys_name = classify_medical_system(f"{r.get('stem') or ''} {opts_txt} {r.get('note') or ''}", hint=hint)
+                    conn.execute(
+                        "UPDATE bank_items SET chapter=%s, system_name=%s WHERE id=%s",
+                        (sys_name, sys_name, r["id"]),
+                    )
+                chapters = conn.execute(chap_sql, (category, bank_raw)).fetchall()
+                total = sum(int(c["total"] or 0) for c in chapters)
         return jsonify(bank=bank_raw, category=category, total=total, chapters=chapters)
 
     @bp.get("/api/exams/catalog")
@@ -1107,6 +1222,34 @@ Return ONLY valid JSON:
                 for r in _extract_mcqs_via_vision(jpeg):
                     if isinstance(r, dict):
                         extracted.append(dict(r, _page=1))
+            elif low.endswith((".csv", ".sqlite", ".db", ".zip")):
+                try:
+                    from qbank_engine import parse_qbank_file
+                    parsed_items = parse_qbank_file(
+                        raw,
+                        fname,
+                        bank_name=bank_name,
+                        board_category=category,
+                        default_year=exam_year,
+                    )
+                except DocumentProcessingError as exc:
+                    return jsonify(error=str(exc)), 400
+                for idx, it in enumerate(parsed_items, start=1):
+                    if isinstance(it, dict):
+                        extracted.append(dict(it, _page=int(it.get("page") or idx)))
+            elif low.endswith((".txt", ".md", ".docx")):
+                try:
+                    if low.endswith(".docx"):
+                        from document_processor import extract_document
+                        doc_res = extract_document(raw, fname)
+                        full_txt = "\n\n".join(str(p[1] if isinstance(p, (tuple, list)) and len(p) > 1 else p) for p in (doc_res.passages or []))
+                    else:
+                        full_txt = raw.decode("utf-8-sig", errors="replace")
+                except Exception:
+                    return jsonify(error=f"تعذّرت قراءة الملف: {fname}"), 400
+                parsed_rows, _ = parse_page_fn(full_txt, 1)
+                for r in parsed_rows:
+                    extracted.append(dict(r, _page=1))
             else:
                 return jsonify(error=f"صيغة غير مدعومة لاستيراد الأسئلة: {fname}"), 400
 
@@ -1128,28 +1271,35 @@ Return ONLY valid JSON:
         with db_fn() as conn:
             use_savepoint = hasattr(conn, "transaction")
             for idx, r in enumerate(extracted[:5000], start=1):
-                stem = str(r.get("stem") or r.get("question") or "").strip()[:6000]
-                raw_opts = r.get("choices") or r.get("options") or []
-                if isinstance(raw_opts, dict):
-                    raw_opts = [raw_opts[k] for k in sorted(raw_opts.keys())]
-                opts = [str(o).strip()[:3000] for o in raw_opts if str(o).strip()][:8]
+                stem = str(r.get("stem") or r.get("question") or r.get("question_text") or "").strip()[:6000]
+                raw_opts = r.get("choices") or r.get("options") or r.get("answers") or []
+                opts, embedded_correct = _normalize_choice_list(raw_opts)
                 if not stem or len(opts) < 2:
                     skipped += 1
                     continue
-                correct = _parse_answer_letter(r.get("correct") if r.get("correct") is not None else r.get("answer"), len(opts))
-                note = str(r.get("note") or r.get("explanation") or "").strip()[:12000]
+                note = str(r.get("note") or r.get("explanation") or r.get("rationale") or "").strip()[:12000]
+                correct = _extract_correct_index(r, opts, embedded_correct, note)
                 q_year = exam_year
                 if q_year is None and str(r.get("year") or r.get("exam_year") or "").strip().isdecimal():
                     yv = int(str(r.get("year") or r.get("exam_year")).strip())
                     if 1990 <= yv <= 2100:
                         q_year = yv
                 q_session = exam_session or _norm_exam_session(r.get("session") or r.get("exam_session") or r.get("cycle"))
-                hint_sys = explicit_system or str(r.get("chapter") or r.get("section") or r.get("system") or r.get("system_name") or r.get("subject") or "").strip()
+                raw_chap = str(r.get("chapter") or r.get("section") or "").strip()[:160]
+                hint_candidates = (explicit_system, raw_chap, r.get("system"), r.get("system_name"), r.get("topic"), r.get("subject"))
+                hint_sys = ""
+                for hc in hint_candidates:
+                    s_hc = str(hc or "").strip()
+                    if s_hc and not _is_generic_chapter(s_hc, bank_name):
+                        hint_sys = s_hc
+                        break
                 sys_name = explicit_system if explicit_system else classify_medical_system(stem + " " + " ".join(opts) + " " + note, hint=hint_sys)
                 subj = str(r.get("subject") or sys_name).strip()[:160]
                 top = str(r.get("topic") or default_topic).strip()[:250]
-                raw_chap = str(r.get("chapter") or r.get("section") or "").strip()[:160]
-                chap_name = raw_chap or (sys_name if auto_classify else explicit_system) or subj
+                if raw_chap and not _is_generic_chapter(raw_chap, bank_name):
+                    chap_name = raw_chap
+                else:
+                    chap_name = (sys_name if auto_classify else explicit_system) or sys_name
                 page_num = max(1, int(r.get("_page") or r.get("page") or idx))
                 norm = bank_norm_fn(stem)
                 if not norm:

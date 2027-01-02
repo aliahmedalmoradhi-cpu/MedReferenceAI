@@ -990,8 +990,8 @@
   }
 
   function _sessionLabel(sess) {
-    if (sess === "session1") return tr("الدورة الأولى (أبريل / مايو)", "Session 1 (Apr / May)");
-    if (sess === "session2") return tr("الدورة الثانية (أكتوبر / نوفمبر)", "Session 2 (Oct / Nov)");
+    if (sess === "session1") return tr("الدورة الأولى", "Session 1");
+    if (sess === "session2") return tr("الدورة الثانية", "Session 2");
     return sess || "";
   }
 

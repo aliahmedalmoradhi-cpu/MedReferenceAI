@@ -632,5 +632,96 @@ def test_p12_board_two_sessions_and_bank_chapters_flow(monkeypatch):
         conn.execute("DELETE FROM users WHERE email='admin.sess@medref.test'")
 
 
+def test_p12_answer_key_variants_csv_and_harrison_auto_split(monkeypatch):
+    """Verify Arab Board answer-key variants, CSV import, and on-the-fly auto-splitting of un-chaptered Harrison bank."""
+    import io
+    import json
+    import re
+    import psycopg
+    import app as medref
+
+    PG_TEST_URL = "postgresql://medref_test:medref_test_pw@127.0.0.1:5432/medref_drill_src"
+    monkeypatch.setenv("DB_SSLMODE", "disable")
+    monkeypatch.setenv("ADMIN_EMAIL", "admin.ans@medref.test")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminAnsPass!123")
+    medref.close_db_pool()
+    monkeypatch.setattr(medref, "DB_URI", PG_TEST_URL)
+    medref.initialize_database()
+
+    c = medref.app.test_client()
+    h1 = c.get("/").get_data(as_text=True)
+    assert "أبريل / مايو" not in h1 and "أكتوبر / نوفمبر" not in h1
+    c1 = re.search(r'name="csrf-token"\s+content="([^"]+)"', h1).group(1)
+    assert c.post("/api/auth", json={"action": "login", "email": "admin.ans@medref.test", "password": "AdminAnsPass!123"}, headers={"X-CSRFToken": c1}).status_code == 200
+    h2 = c.get("/").get_data(as_text=True)
+    hdr = {"X-CSRFToken": re.search(r'name="csrf-token"\s+content="([^"]+)"', h2).group(1)}
+
+    # 1. Arab Board JSON with diverse answer key formats
+    ans_json = json.dumps([
+        {"stem": "Q1 STEMI treatment?", "choices": ["Aspirin", "Primary PCI", "Discharge"], "correct_answer": "B"},
+        {"stem": "Q2 Atrial fibrillation rate control?", "choices": ["Beta blocker", "Atropine"], "answer": "Beta blocker"},
+        {"stem": "Q3 DKA potassium < 3.5?", "choices": ["Insulin", "KCl first", "Bicarb"], "correct_option": "ب"},
+        {"stem": "Q4 Dict choices test?", "options": [{"text": "Wrong", "is_correct": False}, {"text": "Right", "is_correct": True}]},
+        {"stem": "Q5 Note fallback test?", "choices": ["Opt A", "Opt B", "Opt C"], "note": "Correct answer: C because of guidelines."},
+    ]).encode("utf-8")
+    r_imp = c.post(
+        "/api/exams/import",
+        data={"category": "arab_board", "exam_part": "part2", "exam_year": "2016", "bank": "ArabAnsTest2016", "files": [(io.BytesIO(ans_json), "arab.json")]},
+        content_type="multipart/form-data",
+        headers=hdr,
+    )
+    assert r_imp.status_code == 200, r_imp.get_json()
+    assert r_imp.get_json()["imported"] == 5
+
+    qids = c.get("/api/exams/questions?category=arab_board&part=part2&bank=ArabAnsTest2016").get_json()
+    assert len(qids) == 5
+    expected_correct = [1, 0, 1, 1, 2]
+    for qid, exp in zip(qids, expected_correct):
+        ans = c.post(f"/api/banks/item/{qid}", json={"index": exp}, headers=hdr).get_json()
+        assert ans["correct"] == exp and ans["right"] is True
+
+    # 2. CSV Question Bank upload -> auto-distributes across chapters
+    csv_bytes = (
+        "stem,choice_a,choice_b,correct,note\n"
+        "Acute STEMI chest pain troponin elevated?,Primary PCI,Discharge,A,Cardio\n"
+        "Nephrotic syndrome heavy proteinuria low eGFR?,Renal biopsy,NSAIDs,A,Nephro\n"
+    ).encode("utf-8")
+    r_csv = c.post(
+        "/api/exams/import",
+        data={"category": "bank", "bank": "HarrisonCSVTest", "files": [(io.BytesIO(csv_bytes), "harrison.csv")]},
+        content_type="multipart/form-data",
+        headers=hdr,
+    )
+    assert r_csv.status_code == 200, r_csv.get_json()
+    ch_csv = c.get("/api/exams/bank-chapters?category=bank&bank=HarrisonCSVTest").get_json()
+    assert {x["chapter"] for x in ch_csv["chapters"]} >= {"Cardiology", "Nephrology"}
+
+    # 3. Already-uploaded un-chaptered Harrison bank (4 rows lumped in generic chapter "Harrison") auto-splits on GET
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        rows = [
+            (1, "Acute STEMI with elevated troponin ECG ST elevation", '["PCI","Wait"]', 0, "fp_h1"),
+            (2, "Nephrotic syndrome proteinuria low eGFR glomerulonephritis", '["Biopsy","NSAID"]', 0, "fp_h2"),
+            (3, "Asthma exacerbation wheezing bronchodilator COPD", '["Albuterol","None"]', 0, "fp_h3"),
+            (4, "Diabetic ketoacidosis DKA hyperglycemia insulin thyroid", '["Fluids","Wait"]', 0, "fp_h4"),
+        ]
+        for pg, st, ch, corr, fp in rows:
+            conn.execute(
+                "INSERT INTO bank_items(bank,page,stem,choices,correct,note,norm,fingerprint,category,chapter,system_name,subject) "
+                "VALUES('HarrisonLegacyTest',%s,%s,%s::jsonb,%s,'',%s,%s,'bank','Harrison','','Harrison') ON CONFLICT DO NOTHING",
+                (pg, st, ch, corr, st.lower(), fp),
+            )
+    ch_leg = c.get("/api/exams/bank-chapters?category=bank&bank=HarrisonLegacyTest").get_json()
+    assert ch_leg["total"] == 4
+    assert len(ch_leg["chapters"]) >= 3
+
+    # Cleanup
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM bank_items WHERE bank IN ('ArabAnsTest2016', 'HarrisonCSVTest', 'HarrisonLegacyTest')")
+        conn.execute("DELETE FROM users WHERE email='admin.ans@medref.test'")
+
+
+
 
 
