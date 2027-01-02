@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-ui="modern">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="csrf-token" content="{{ csrf_token() }}"><meta name="theme-color" content="#0e2a47">
+<title>MedReference AI</title>
+<link rel="stylesheet" href="/static/medref.css?v={{ css_v }}"></head>
+<body>
+<header><div class="brand" id="brandHome" role="button" tabindex="0" title="Home"><span class="brand-mark">✚</span><span id="brandNameText">MedReference AI</span></div><div class="head-actions"><button id="uiStyleToggle" type="button" aria-label="Switch UI style" data-ar="كلاسيكي" data-en="Classic">كلاسيكي</button><button id="language">English</button><button id="theme" aria-label="Toggle theme">◐</button></div></header>
+<div id="platformAnnouncementBar" class="announcement-bar hidden" role="status"></div>
+<main>
+<section id="auth" class="card auth-card">
+<h1 data-ar="مساعدك الطبي الموثّق" data-en="Your evidence-based medical assistant">مساعدك الطبي الموثّق</h1>
+<p class="muted" data-ar="سجّل الدخول أو أنشئ حساباً مجانياً للوصول للمراجع الطبية الموثّقة." data-en="Sign in or create a free account to access evidence-based medical references.">سجّل الدخول أو أنشئ حساباً مجانياً للوصول للمراجع الطبية الموثّقة.</p>
+<div class="warning" data-ar="للتعليم والبحث الطبي فقط. لا تستخدمه لاتخاذ قرار علاجي منفرد، ولا تدخل أي بيانات تعريفية للمرضى." data-en="For medical education and research only. Do not use as a sole basis for clinical decisions or enter identifiable patient data.">للتعليم والبحث الطبي فقط. لا تستخدمه لاتخاذ قرار علاجي منفرد، ولا تدخل أي بيانات تعريفية للمرضى.</div>
+<div id="authTabs" class="auth-tabs hidden">
+<button id="tabSignIn" type="button" data-ar="تسجيل الدخول" data-en="Sign in">تسجيل الدخول</button>
+<button id="tabSignUp" type="button" class="secondary" data-ar="حساب مجاني جديد" data-en="New free account">حساب مجاني جديد</button>
+</div>
+<form id="login" class="stack" style="margin-top:14px">
+<div class="field"><label for="email" data-ar="البريد الإلكتروني" data-en="Email">البريد الإلكتروني</label><input id="email" type="email" dir="ltr" autocomplete="username" maxlength="254" required placeholder="doctor@example.com"></div>
+<div class="field"><label for="password" data-ar="كلمة المرور" data-en="Password">كلمة المرور</label><input id="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required data-ar-placeholder="10 إلى 128 حرفاً" data-en-placeholder="10–128 characters" placeholder="10 إلى 128 حرفاً"></div>
+<div id="roleField" class="field hidden"><label for="regRole" data-ar="الدور (طبيب أو باحث)" data-en="Role (Doctor or Researcher)">الدور (طبيب أو باحث)</label><select id="regRole"><option value="doctor" data-ar="طبيب" data-en="Doctor">طبيب</option><option value="researcher" data-ar="باحث" data-en="Researcher">باحث</option></select></div>
+<button id="signIn" type="submit" data-ar="دخول" data-en="Sign in">دخول</button>
+<button id="register" type="button" class="hidden" data-ar="إنشاء حساب مجاني" data-en="Create free account">إنشاء حساب مجاني</button>
+<p id="registrationNote" class="small"></p>
+</form>
+<details style="margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg)">
+<summary style="cursor:pointer;font-size:13px;font-weight:600" data-ar="لديك رمز استعادة كلمة المرور؟" data-en="Have a password reset code?">لديك رمز استعادة كلمة المرور؟</summary>
+<form id="pwResetForm" class="stack" style="margin-top:10px">
+<div class="field"><label for="resetEmail" data-ar="البريد الإلكتروني" data-en="Email"></label><input id="resetEmail" type="email" dir="ltr" required placeholder="doctor@example.com"></div>
+<div class="field"><label for="resetToken" data-ar="رمز الاستعادة من المشرف" data-en="Admin Reset Code"></label><input id="resetToken" type="text" dir="ltr" required minlength="16" maxlength="200"></div>
+<div class="field"><label for="resetNewPass" data-ar="كلمة المرور الجديدة (10+ أحرف)" data-en="New Password (10+ chars)"></label><input id="resetNewPass" type="password" minlength="10" maxlength="128" required></div>
+<button type="submit" class="secondary" data-ar="تحديث كلمة المرور" data-en="Update Password">تحديث كلمة المرور</button>
+</form>
+</details>
+<div class="plan-grid">
+<div class="plan-card">
+<strong data-ar="الباقة المجانية (محدودة)" data-en="Free Plan (Limited)">الباقة المجانية (محدودة)</strong>
+<ul>
+<li data-ar="5 أسئلة طبية يومياً من المراجع" data-en="5 medical questions/day">5 أسئلة طبية يومياً من المراجع</li>
+<li data-ar="المكتبة الطبية العامة" data-en="Public medical library">المكتبة الطبية العامة</li>
+<li data-ar="رفع ملفين خاصين (حتى 10 ميجابايت)" data-en="2 private files (up to 10 MB)">رفع ملفين خاصين (حتى 10 ميجابايت)</li>
+</ul>
+</div>
+<div class="plan-card pro">
+<strong><span data-ar="باقة Pro" data-en="Pro Plan">باقة Pro</span><span class="pro-pill">PRO</span></strong>
+<ul>
+<li data-ar="200 طلب يومياً · رفع غير محدود (50 ميجابايت)" data-en="200 requests/day · Unlimited uploads (50 MB)">200 طلب يومياً · رفع غير محدود (50 ميجابايت)</li>
+<li data-ar="تفسير الفحوصات وتقرير الحالة للميتنج + مراجعة البورد + .pptx وبنوك الأسئلة" data-en="Board Case &amp; Labs Report, Board Review, .pptx slides &amp; Question Banks">تفسير الفحوصات وتقرير الحالة للميتنج + مراجعة البورد + .pptx وبنوك الأسئلة</li>
+<li data-ar="تحليل الصور الطبية وOCR عبر MedReference AI (تفعيل من الإدارة)" data-en="Medical Image &amp; PDF OCR via MedReference AI (Admin activated)">تحليل الصور الطبية وOCR عبر MedReference AI (تفعيل من الإدارة)</li>
+</ul>
+</div>
+</div>
+</section>
+<section id="workspace" class="workspace hidden">
+<div id="home">
+<div id="cover">
+<svg aria-hidden="true" viewBox="0 0 160 84" width="132"><path d="M0 45h30l10-13 10 13h12l12-36 14 66 12-30h14l10-9 9 9h27" stroke="#79e0ce" stroke-width="2.7" fill="none" stroke-linejoin="round"/></svg>
+<span class="eyebrow" data-ar="منصة المراجع والذكاء الطبي الموثّق" data-en="EVIDENCE-BASED MEDICAL AI">منصة المراجع والذكاء الطبي الموثّق</span>
+<strong data-ar="مساحة البحث الطبي" data-en="Medical workspace"></strong>
+<p id="counts"></p></div>
+<div id="planBanner" class="plan-banner hidden"></div>
+<div id="home5Grid" class="home-5grid"></div>
+<div class="quick-actions hidden">
+<button id="quickClinical" type="button" class="quick-card clinical-shortcut">
+<span class="q-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 14l2 2 4-4"/></svg></span>
+<span class="q-text">
+<strong><span data-ar="الفحوصات وتقرير الحالة (للميتنج والبورد)" data-en="Labs &amp; Board Case Presentation">الفحوصات وتقرير الحالة (للميتنج والبورد)</span><span id="clinicalProTag" class="pro-pill hidden">PRO</span></strong>
+<small data-ar="ارفع صور الفحوصات واكتب الهستوري والفحص لتحصل على تفسير طبي مختصر وتقرير حالة منظّم جاهز للميتنج" data-en="Upload lab images &amp; enter raw History/Exam notes to generate a Board-ready case presentation and lab report">ارفع صور الفحوصات واكتب الهستوري والفحص لتحصل على تفسير طبي مختصر وتقرير حالة منظّم جاهز للميتنج</small>
+</span>
+</button>
+<button id="quickUpload" type="button" class="quick-card">
+<span class="q-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
+<span class="q-text">
+<strong data-ar="رفع مرجع أو كتاب للمكتبة" data-en="Upload medical book or reference">رفع مرجع أو كتاب للمكتبة</strong>
+<small id="quickUploadSub" data-ar="PDF (نصي وOCR) · مستندات Word (.docx) · صور وملفات نصية لمكتبتك البحثية" data-en="PDF (text &amp; OCR) · Word (.docx) · Images &amp; text files for your reference library">PDF (نصي وOCR) · مستندات Word (.docx) · صور وملفات نصية لمكتبتك البحثية</small>
+</span>
+</button>
+<button id="quickAdminUsers" type="button" class="quick-card admin-shortcut hidden">
+<span class="q-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+<span class="q-text">
+<strong data-ar="إدارة الحسابات وتفعيل Pro" data-en="Account management &amp; Pro activation">إدارة الحسابات وتفعيل Pro</strong>
+<small data-ar="صفحة مستقلة للمشرف: تفعيل أو إلغاء Pro، فتح/إغلاق التسجيل، وإدارة الأدوار" data-en="Dedicated admin page: activate/revoke Pro, toggle registration, and manage roles">صفحة مستقلة للمشرف: تفعيل أو إلغاء Pro، فتح/إغلاق التسجيل، وإدارة الأدوار</small>
+</span>
+</button>
+</div>
+<nav id="tools" class="hidden" aria-label="Research"></nav>
+<nav id="resources" class="hidden" aria-label="Resources"></nav>
+</div>
+<div id="inside" class="hidden">
+<button id="back" class="secondary" data-ar="→  الرئيسية" data-en="←  Home"></button>
+<article class="content">
+<h1 id="heading"></h1>
+<div id="sectionSubNav" class="hidden"></div>
+<section id="sectionHubPage" class="hidden">
+<p id="sectionHubSub" class="muted" style="margin:0 0 12px"></p>
+<div id="sectionHubGrid" class="hub-grid"></div>
+</section>
+<div id="picker"><label for="books" data-ar="المرجع أو المكتبة" data-en="Reference or library"></label>
+<select id="books"></select><button type="button" class="secondary hidden" id="goRefs" data-ar="رفع وإدارة المراجع" data-en="Upload & manage files"></button></div>
+<section id="banks" class="hidden">
+<!-- Step 1: Root 3 Main Cards (Arab Board / Yemeni Board / Question Banks) -->
+<div id="qbankStepRoot">
+  <div class="qb-step-head">
+    <h2 data-ar="البوردات وبنوك الأسئلة" data-en="Boards &amp; Question Banks">البوردات وبنوك الأسئلة</h2>
+    <p class="muted" data-ar="اختر القسم المطلوب للتصفح المنظم خطوة بخطوة" data-en="Choose a section to browse step by step">اختر القسم المطلوب للتصفح المنظم خطوة بخطوة</p>
+  </div>
+  <div class="qb-root-grid" id="qbankRootCards">
+    <button type="button" class="qb-big-card" id="qbankCardArab" data-cat="arab_board">
+      <span class="qb-card-icon">🎓</span>
+      <strong data-ar="البورد العربي" data-en="Arab Board">البورد العربي</strong>
+      <small data-ar="الجزء الأول (Part 1) · الجزء الثاني (Part 2)" data-en="Part 1 · Part 2">الجزء الأول (Part 1) · الجزء الثاني (Part 2)</small>
+      <span class="qb-count-pill" id="qbCountArab">0</span>
+    </button>
+    <button type="button" class="qb-big-card" id="qbankCardYemeni" data-cat="yemeni_board">
+      <span class="qb-card-icon">🩺</span>
+      <strong data-ar="البورد اليمني" data-en="Yemeni Board">البورد اليمني</strong>
+      <small data-ar="الجزء الأول (Part 1) · الجزء الثاني (Part 2)" data-en="Part 1 · Part 2">الجزء الأول (Part 1) · الجزء الثاني (Part 2)</small>
+      <span class="qb-count-pill" id="qbCountYemeni">0</span>
+    </button>
+    <button type="button" class="qb-big-card" id="qbankCardBanks" data-cat="bank">
+      <span class="qb-card-icon">📚</span>
+      <strong data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</strong>
+      <small data-ar="بنوك أسئلة متعددة ومنظمة" data-en="Multiple organized question banks">بنوك أسئلة متعددة ومنظمة</small>
+      <span class="qb-count-pill" id="qbCountBanks">0</span>
+    </button>
+  </div>
+  <div class="bankTabs qb-root-tools" style="margin-top:14px">
+    <button id="matchTab" class="secondary" data-ar="مطابقة الأسئلة" data-en="Match question"></button>
+    <button id="smartImportTab" class="hidden secondary" data-ar="رفع أسئلة / نماذج" data-en="Smart Import"></button>
+    <button id="moveBankTab" class="hidden secondary" data-ar="نقل بنك بين الخانات" data-en="Move Bank"></button>
+    <button id="importTab" class="hidden secondary" data-ar="استيراد PDF قديم" data-en="Legacy PDF"></button>
+    <button id="studyTab" class="hidden" data-ar="تدرّب" data-en="Practice"></button>
+  </div>
+  <button id="readyTab" class="hidden" style="background:linear-gradient(100deg,#0e3e52,#00766b);color:white;width:100%;margin:8px 0 12px" data-ar="↑  استيراد بنك جاهز  ·  JSON / SQLite / PDF" data-en="↑  Import prepared bank  ·  JSON / SQLite / PDF"></button>
+</div>
+
+<!-- Step 2A: Board Parts Page (Part 1 & Part 2) -->
+<div id="qbankStepParts" class="hidden">
+  <div class="qb-nav-bar">
+    <button type="button" class="secondary qb-back-btn" id="qbBackFromParts" data-ar="← رجوع للبنوك" data-en="← Back to Boards">← رجوع للبنوك</button>
+    <h2 id="qbPartsTitle">البورد العربي</h2>
+  </div>
+  <div class="qb-parts-grid">
+    <button type="button" class="qb-big-card qb-part-card" id="qbBtnPart1" data-part="part1">
+      <span class="qb-card-icon">①</span>
+      <strong data-ar="Part 1 — الجزء الأول" data-en="Part 1">Part 1 — الجزء الأول</strong>
+      <small data-ar="تصفح حسب المواضيع والسنوات" data-en="Browse by Topics &amp; Years">تصفح حسب المواضيع والسنوات</small>
+      <span class="qb-count-pill" id="qbCountPart1">0</span>
+    </button>
+    <button type="button" class="secondary qb-add-files-btn hidden" id="qbAddPart1" data-ar="+ إضافة ملفات للجزء 1" data-en="+ Add files to Part 1">+ إضافة ملفات للجزء 1</button>
+    <button type="button" class="qb-big-card qb-part-card" id="qbBtnPart2" data-part="part2">
+      <span class="qb-card-icon">②</span>
+      <strong data-ar="Part 2 — الجزء الثاني" data-en="Part 2">Part 2 — الجزء الثاني</strong>
+      <small data-ar="تصفح حسب المواضيع والسنوات" data-en="Browse by Topics &amp; Years">تصفح حسب المواضيع والسنوات</small>
+      <span class="qb-count-pill" id="qbCountPart2">0</span>
+    </button>
+    <button type="button" class="secondary qb-add-files-btn hidden" id="qbAddPart2" data-ar="+ إضافة ملفات للجزء 2" data-en="+ Add files to Part 2">+ إضافة ملفات للجزء 2</button>
+  </div>
+</div>
+
+<!-- Step 3A: Board Part Detail Page (Organized by Years & by Topics) -->
+<div id="qbankStepBoardDetail" class="hidden">
+  <div class="qb-nav-bar">
+    <button type="button" class="secondary qb-back-btn" id="qbBackFromDetail" data-ar="← رجوع للأجزاء" data-en="← Back to Parts">← رجوع للأجزاء</button>
+    <h2 id="qbDetailTitle">البورد العربي · Part 2</h2>
+    <button type="button" class="hidden" id="qbDetailAdminImport" data-ar="＋ إضافة نماذج" data-en="＋ Add Models">＋ إضافة نماذج</button>
+  </div>
+  <div class="sub-tabs" style="margin-bottom:14px">
+    <button type="button" id="examByYear" data-ar="حسب السنوات" data-en="By Years">حسب السنوات</button>
+    <button type="button" id="examBySystem" class="secondary" data-ar="حسب المواضيع" data-en="By Topics">حسب المواضيع</button>
+  </div>
+  <div id="qbDetailInlineAdd" class="card hidden" style="margin-bottom:14px;padding:14px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <strong id="qbDetailInlineAddTitle" data-ar="إضافة نماذج بكل الصيغ المتاحة" data-en="Add Models (All Supported Formats)">إضافة نماذج بكل الصيغ المتاحة</strong>
+      <button type="button" class="secondary" id="qbDetailInlineAddClose" style="padding:4px 10px" data-ar="إغلاق" data-en="Close">إغلاق</button>
+    </div>
+    <form id="qbDetailInlineForm" class="stack">
+      <div class="clinical-grid">
+        <div class="field" id="qbInlineYearWrap"><label for="qbInlineYear" data-ar="السنة (مثال: 2026)" data-en="Year (e.g. 2026)">السنة (مثال: 2026)</label><input id="qbInlineYear" type="number" min="1995" max="2040" placeholder="2026"></div>
+        <div class="field" id="qbInlineSystemWrap"><label for="qbInlineSystem" data-ar="الموضوع / السيستم" data-en="Topic / System">الموضوع / السيستم</label><select id="qbInlineSystem"><option value="auto" data-ar="توزيع تلقائي على السيستمات" data-en="Auto-classify across systems">توزيع تلقائي على السيستمات</option><option value="Cardiology">القلب (Cardiology)</option><option value="Nephrology">الكلى (Nephrology)</option><option value="Hematology">الدم (Hematology)</option><option value="Pulmonology">الصدرية (Pulmonology)</option><option value="Gastroenterology">الهضمي والكبد (GI)</option><option value="Endocrinology">الغدد والسكري (Endocrinology)</option><option value="Neurology">الأعصاب (Neurology)</option><option value="Rheumatology">الروماتيزم (Rheumatology)</option><option value="Infectious Disease">المعدية (Infectious Disease)</option><option value="Dermatology">الجلدية (Dermatology)</option><option value="Critical Care & Emergency">العناية والطوارئ (Critical Care)</option><option value="General Internal Medicine">الباطنة العامة (General Medicine)</option></select></div>
+        <div class="field"><label for="qbInlineBankName" data-ar="اسم النموذج (اختياري)" data-en="Model / Exam Title (optional)">اسم النموذج (اختياري)</label><input id="qbInlineBankName" maxlength="140" placeholder="نموذج 2026 / دورة أكتوبر"></div>
+      </div>
+      <div class="field"><label for="qbInlineFiles" data-ar="ملفات النماذج (JSON, JSONL, JSONL.GZ, PDF, صور PNG/JPG/WEBP — حتى 15 ملفاً)" data-en="Model files (JSON, JSONL, JSONL.GZ, PDF, PNG/JPG/WEBP — up to 15 files)">ملفات النماذج (JSON, JSONL, JSONL.GZ, PDF, صور PNG/JPG/WEBP — حتى 15 ملفاً)</label><input id="qbInlineFiles" type="file" multiple accept=".json,.jsonl,.gz,.pdf,.png,.jpg,.jpeg,.webp,application/json,application/pdf,image/png,image/jpeg,image/webp" required></div>
+      <button type="submit" id="qbInlineSubmitBtn" data-ar="رفع وإضافة النموذج هنا" data-en="Upload &amp; Add Model Here">رفع وإضافة النموذج هنا</button>
+    </form>
+    <div id="qbInlineStatus" aria-live="polite" style="margin-top:8px"></div>
+  </div>
+  <div id="examFilterChips" class="qb-items-grid"></div>
+</div>
+
+<!-- Step 2B: Question Banks Multi-Card Page (+ Admin-only Add Bank Card) -->
+<div id="qbankStepBanksGrid" class="hidden">
+  <div class="qb-nav-bar">
+    <button type="button" class="secondary qb-back-btn" id="qbBackFromBanks" data-ar="← رجوع للبنوك" data-en="← Back">← رجوع للبنوك</button>
+    <h2 data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</h2>
+    <button type="button" class="hidden" id="qbBanksAdminImport" data-ar="＋ إضافة بنك / نماذج" data-en="＋ Add Bank / Models">＋ إضافة بنك / نماذج</button>
+  </div>
+  <div id="qbankBanksCards" class="qb-items-grid"></div>
+</div>
+
+<!-- Hidden legacy category tab bar kept for backward compatibility -->
+<div class="sub-tabs hidden" id="examCategoryTabs">
+<button type="button" id="examCatArab" data-cat="arab_board" data-ar="نماذج البورد العربي" data-en="Arab Board Exams">نماذج البورد العربي</button>
+<button type="button" id="examCatYemeni" class="secondary" data-cat="yemeni_board" data-ar="نماذج البورد اليمني" data-en="Yemeni Board Exams">نماذج البورد اليمني</button>
+<button type="button" id="examCatBanks" class="secondary" data-cat="bank" data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</button>
+</div>
+
+<div id="adminMoveBankPanel" class="hidden">
+<div class="qb-nav-bar"><button type="button" class="secondary qb-back-btn" data-qb-home="1" data-ar="← رجوع للبنوك" data-en="← Back">← رجوع للبنوك</button><h2 data-ar="نقل بنك أسئلة من خانة إلى خانة (للأدمن فقط)" data-en="Move Question Bank Between Sections (Admin Only)">نقل بنك أسئلة من خانة إلى خانة (للأدمن فقط)</h2></div>
+<p class="muted" data-ar="انقل أي بنك إلى البورد العربي أو اليمني (Part 1 أو Part 2) أو بنوك الأسئلة مع استخراج السنوات وتوزيع السيستمات تلقائياً." data-en="Move any bank to Arab/Yemeni Board (Part 1 or Part 2) or Question Banks with automatic year extraction &amp; system classification."></p>
+<form id="adminMoveBankForm" class="stack">
+<div class="field"><label for="moveBankSelect" data-ar="اختر البنك المراد نقله" data-en="Select bank to move"></label><select id="moveBankSelect"></select></div>
+<div class="clinical-grid">
+<div class="field"><label for="moveTargetCat" data-ar="الخانة الهدف" data-en="Target section"></label><select id="moveTargetCat"><option value="arab_board" data-ar="البورد العربي" data-en="Arab Board">البورد العربي</option><option value="yemeni_board" data-ar="البورد اليمني" data-en="Yemeni Board">البورد اليمني</option><option value="bank" data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</option></select></div>
+<div class="field"><label for="moveTargetPart" data-ar="الجزء (Part 1 / Part 2)" data-en="Part (Part 1 / Part 2)"></label><select id="moveTargetPart"><option value="part2" data-ar="Part 2 (الجزء الثاني)" data-en="Part 2">Part 2 (الجزء الثاني)</option><option value="part1" data-ar="Part 1 (الجزء الأول)" data-en="Part 1">Part 1 (الجزء الأول)</option><option value="" data-ar="بدون جزء (لبنوك الأسئلة)" data-en="None (for Question Banks)">بدون جزء (لبنوك الأسئلة)</option></select></div>
+<div class="field"><label for="moveExamYear" data-ar="السنة (اختياري — يُستخرج تلقائياً)" data-en="Exam year (optional — auto-extracted)"></label><input id="moveExamYear" type="number" min="1995" max="2040" placeholder="2025"></div>
+</div>
+<label class="check-row"><input id="moveAutoClassify" type="checkbox" checked><span data-ar="توزيع الأسئلة تلقائياً على الأجهزة/السيستمات (Cardio, Nephro, Hemato...)" data-en="Auto-classify questions across medical systems">توزيع الأسئلة تلقائياً على الأجهزة/السيستمات (Cardio, Nephro, Hemato...)</span></label>
+<button type="submit" id="moveBankSubmitBtn" data-ar="نقل البنك الآن" data-en="Move Bank Now">نقل البنك الآن</button>
+</form>
+<div id="moveBankStatus" aria-live="polite" style="margin-top:8px"></div>
+</div>
+
+<div id="smartExamImportPanel" class="hidden">
+<div class="qb-nav-bar"><button type="button" class="secondary qb-back-btn" id="qbBackFromImport" data-ar="← رجوع" data-en="← Back">← رجوع</button><h2 data-ar="رفع وإضافة بنك أو أسئلة جديدة" data-en="Smart Exam &amp; Question Importer">رفع وإضافة بنك أو أسئلة جديدة</h2></div>
+<p id="smartImportContext" class="muted" style="font-weight:700"></p>
+<p class="muted" data-ar="ارفع ملف الأسئلة بأي صيغة (JSON / JSONL.GZ / PDF / صور) وحدد البورد والجزء (Part 1 / Part 2) والسنة أو ارفع بنكاً جديداً." data-en="Upload questions in JSON, JSONL.GZ, PDF, or images. Choose Board, Part 1/2, Year, or add a new Question Bank."></p>
+<form id="smartExamImportForm" class="stack">
+<div class="clinical-grid">
+<div class="field"><label for="impCategory" data-ar="التصنيف الرئيسي" data-en="Category"></label><select id="impCategory"><option value="arab_board" data-ar="البورد العربي" data-en="Arab Board">البورد العربي</option><option value="yemeni_board" data-ar="البورد اليمني" data-en="Yemeni Board">البورد اليمني</option><option value="bank" data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</option></select></div>
+<div class="field"><label for="impPart" data-ar="الجزء (للبورد العربي واليمني)" data-en="Board Part"></label><select id="impPart"><option value="part1" data-ar="Part 1 (الجزء الأول)" data-en="Part 1">Part 1 (الجزء الأول)</option><option value="part2" data-ar="Part 2 (الجزء الثاني)" data-en="Part 2" selected>Part 2 (الجزء الثاني)</option><option value="" data-ar="بدون جزء (بنوك الأسئلة)" data-en="None (Question Banks)">بدون جزء (بنوك الأسئلة)</option></select></div>
+<div class="field"><label for="impYear" data-ar="السنة (اختياري — مثال: 2026)" data-en="Exam Year (optional, e.g. 2026)"></label><input id="impYear" type="number" min="1995" max="2040" placeholder="2026"></div>
+</div>
+<div class="clinical-grid">
+<div class="field"><label for="impSystem" data-ar="الجهاز / القسم (السيستم)" data-en="Medical System / Section"></label><select id="impSystem"><option value="auto" data-ar="توزيع تلقائي على السيستمات (ذكي)" data-en="Auto-classify across all systems">توزيع تلقائي على السيستمات (ذكي)</option><option value="Cardiology">القلب (Cardiology)</option><option value="Nephrology">الكلى (Nephrology)</option><option value="Hematology">الدم (Hematology)</option><option value="Pulmonology">الصدرية (Pulmonology)</option><option value="Gastroenterology">الهضمي والكبد (GI)</option><option value="Endocrinology">الغدد والسكري (Endocrinology)</option><option value="Neurology">الأعصاب (Neurology)</option><option value="Rheumatology">الروماتيزم (Rheumatology)</option><option value="Infectious Disease">المعدية (Infectious Disease)</option><option value="Dermatology">الجلدية (Dermatology)</option><option value="Critical Care & Emergency">العناية والطوارئ (Critical Care)</option><option value="General Internal Medicine">الباطنة العامة (General Medicine)</option></select></div>
+<div class="field"><label for="impBankName" data-ar="اسم البنك أو النموذج" data-en="Bank / Exam Title"></label><input id="impBankName" maxlength="140" placeholder="البورد العربي 2026 / UWorld / Passmedicine"></div>
+</div>
+<div class="field"><label for="impFiles" data-ar="ملفات الأسئلة (JSON, JSONL, JSONL.GZ, PDF, صور PNG/JPG — حتى 15 ملفاً)" data-en="Question files (JSON, JSONL, JSONL.GZ, PDF, PNG/JPG — up to 15 files)"></label><input id="impFiles" type="file" multiple accept=".json,.jsonl,.gz,.pdf,.png,.jpg,.jpeg,.webp,application/json,application/pdf,image/png,image/jpeg,image/webp" required></div>
+<button type="submit" id="impSubmitBtn" data-ar="استيراد وتصنيف الأسئلة" data-en="Import &amp; Classify Questions">استيراد وتصنيف الأسئلة</button>
+</form>
+<div id="smartImportStatus" aria-live="polite" style="margin-top:10px"></div>
+</div>
+
+<div id="readyPanel" class="hidden">
+<div class="qb-nav-bar"><button type="button" class="secondary qb-back-btn" data-qb-home="1" data-ar="← رجوع للبنوك" data-en="← Back">← رجوع للبنوك</button><h2 data-ar="استيراد بنك أسئلة متعدد الصيغ · PDF / JSON / SQLite" data-en="Import Board QBank · PDF / JSON / SQLite"></h2></div>
+<p data-ar="اختر ملف بنك أسئلة (PDF, JSON, JSONL, JSONL.GZ, SQLite/DB, CSV, ZIP). يُستورد تدريجياً مع منع التكرار وحفظ المصادر دون استدعاء الذكاء الاصطناعي." data-en="Select a QBank file (PDF, JSON, JSONL, JSONL.GZ, SQLite/DB, CSV, ZIP). Incremental deduplicated import with zero AI calls."></p>
+<input type="file" id="readyFile" accept=".json,.jsonl,.gz,.pdf,.sqlite,.db,.csv,.zip,application/json,application/pdf" aria-label="QBank File">
+<div id="readySummary" aria-live="polite"></div>
+<button id="confirmBank" class="hidden" data-ar="تأكيد الاستيراد" data-en="Confirm import"></button>
+<button id="openBank" class="secondary hidden" data-ar="ابدأ التدريب" data-en="Practice now"></button>
+</div>
+
+<!-- Step 4: Dedicated Practice / Exam Page -->
+<div id="practice" class="hidden">
+<div class="qb-nav-bar">
+  <button type="button" class="secondary qb-back-btn" id="qbBackFromPractice" data-ar="← رجوع" data-en="← Back">← رجوع</button>
+  <h2 id="qbPracticeTitle" data-ar="التدريب والاختبار" data-en="Practice &amp; Exam">التدريب والاختبار</h2>
+</div>
+<div id="qbankModeBar" class="row" style="margin-bottom:10px;gap:6px;flex-wrap:wrap">
+<select id="qbankBoardFilter" class="hidden" aria-label="Board">
+<option value="" data-ar="كل البوردات" data-en="All Boards">كل البوردات</option>
+<option value="arab_board" data-ar="البورد العربي" data-en="Arab Board">البورد العربي</option>
+<option value="yemen_board" data-ar="البورد اليمني" data-en="Yemen Board">البورد اليمني</option>
+<option value="mrcp" data-ar="MRCP" data-en="MRCP">MRCP</option>
+</select>
+<select id="qbankModeSelect" aria-label="Mode" style="min-width:140px">
+<option value="study" data-ar="وضع المذاكرة (Study)" data-en="Study Mode">وضع المذاكرة (Study)</option>
+<option value="exam" data-ar="وضع الامتحان (Exam + مؤقت)" data-en="Exam Mode (Timed)">وضع الامتحان (Exam + مؤقت)</option>
+</select>
+<button type="button" id="qbankFilterMistakes" class="secondary" data-ar="أخطائي" data-en="Mistakes">أخطائي</button>
+<button type="button" id="qbankFilterDue" class="secondary" data-ar="مراجعة متباعدة" data-en="Due Review">مراجعة متباعدة</button>
+<button type="button" id="qbankFilterFlagged" class="secondary" data-ar="المعلّمة ⚑" data-en="Flagged ⚑">المعلّمة ⚑</button>
+<button type="button" id="qbankFilterFavs" class="secondary" data-ar="المفضلة ★" data-en="Favorites ★">المفضلة ★</button>
+</div>
+<div id="boardBrowseControls" class="hidden"></div>
+<div id="bankBrowseControls" class="hidden">
+<label for="bankList" data-ar="اختر بنك الأسئلة" data-en="Choose a bank"></label>
+<select id="bankList"></select>
+<select id="subjectPicker" class="hidden" aria-label="Specialty"></select>
+<select id="topicPicker" class="hidden" aria-label="Topic"></select>
+</div>
+<div id="quiz"></div>
+</div>
+<div id="matching" class="hidden">
+<p class="muted" data-ar="ابحث بنص السؤال دون الخيارات داخل البنوك المحفوظة فقط. التشابه لا يُثبت المصدر الأصلي." data-en="Search saved banks by stem only. Similarity does not establish original authorship."></p>
+<div id="uploadShot" class="hidden">
+<input id="shot" type="file" accept="image/jpeg,image/png" aria-label="Question image">
+<button id="readShot" class="secondary" data-ar="إرسال الصورة إلى MedReference AI لاستخراج النص" data-en="Send image to MedReference AI for transcription"></button>
+<small data-ar="استخدم صورة سؤال فقط دون بيانات شخصية." data-en="Question only, no personal data."></small>
+</div>
+<textarea dir="auto" id="needle" maxlength="6000" aria-label="Question" placeholder="نص السؤال / Question"></textarea>
+<button id="findBank" data-ar="مطابقة الأسئلة" data-en="Match question"></button>
+<div id="bankResults" aria-live="polite"></div>
+</div>
+<div id="importing" class="hidden">
+<p class="muted" data-ar="للمدير · الأسئلة المعتمدة تظهر لجميع الحسابات المسجّلة. استخدم فقط ملفات مسموحًا لك بمشاركتها." data-en="Admin · Approved questions appear to signed-in users. Import only materials you may share."></p>
+<input id="bankName" placeholder="اسم البنك / Bank name" maxlength="140">
+<input id="bankFile" aria-label="Bank PDF" type="file" accept="application/pdf">
+<button id="preparePDF" class="secondary" data-ar="تحضير PDF حتى 100 ميجابايت" data-en="Prepare PDF up to 100 MB"></button>
+<p id="pdfReady"></p>
+<label for="begin" data-ar="رقم صفحة PDF للبدء" data-en="Starting PDF page"></label>
+<input id="begin" type="number" min="1" value="1">
+<button id="textRead" data-ar="استخراج نصّي حتى 20 صفحة" data-en="Read up to 20 text pages"></button>
+<details><summary data-ar="الصفحات المصوّرة أو المعقدة" data-en="Scanned or complex pages"></summary>
+<p data-ar="يرسل صورة الصفحة المحددة إلى MedReference AI لاستخراج النص. راجع الخيارات والمفتاح والشرح مع الصورة قبل الحفظ." data-en="One page sent to MedReference AI for extraction. Compare choices, key and explanation with the scan before saving."></p>
+<button id="scanRead" data-ar="إرسال هذه الصفحة إلى MedReference AI" data-en="Send page to MedReference AI"></button></details>
+<button id="manualQ" class="secondary" data-ar="إدخال سؤال يدويًا" data-en="Add manually"></button>
+<p id="report" aria-live="polite"></p>
+<img id="scanView" class="hidden" alt="PDF" style="width:100%">
+<div id="reviewRows"></div>
+<button class="hidden" id="approve" data-ar="راجعت المحدد مع الأصل · حفظ" data-en="I checked the selected items · Save"></button>
+</div>
+</section>
+<div id="refs" class="hidden">
+<p class="muted" id="refInfo"></p>
+<div id="uploadCard">
+<div class="section-title"><span data-ar="رفع مرجع أو كتاب إلى المكتبة البحثية" data-en="Upload medical book or reference to library"></span></div>
+<p class="small" id="privacyHint" data-ar="يدعم 19+ صيغة مباشرةً: PDF, DOCX, DOC, PPTX, XLSX, EPUB, HTML, XML, SQLite/DB, JSON, JSONL, JSONL.GZ, TXT, CSV, ZIP, GZ والصور الطبية (JPG, PNG, WEBP). تُحفظ ملفاتك الخاصة بعزل تام لا يراها غيرك." data-en="Supports 19+ native formats: PDF, DOCX, DOC, PPTX, XLSX, EPUB, HTML, XML, SQLite/DB, JSON, JSONL, JSONL.GZ, TXT, CSV, ZIP, GZ, and medical images (JPG, PNG, WEBP)."></p>
+<form id="upload" class="stack">
+<div class="field"><label data-ar="اسم المرجع أو الكتاب (اختياري)" data-en="Document title (optional)" for="title"></label><input id="title" name="title" maxlength="200" placeholder="Davidson · 24th edition / Harrison"></div>
+<div id="uploadScopeBox" class="field hidden"><label for="uploadScope" data-ar="نطاق الحفظ" data-en="Library scope"></label><select id="uploadScope" name="scope"><option value="public" data-ar="المكتبة الطبية العامة (لجميع المستخدمين)" data-en="Public Medical Library (all users)">المكتبة الطبية العامة (لجميع المستخدمين)</option><option value="private" data-ar="مكتبتي الخاصة (لا يراها غيري)" data-en="My Private Library (only me)">مكتبتي الخاصة (لا يراها غيري)</option></select></div>
+<div class="field"><label id="fileLabel" for="file" data-ar="اختر ملفاً أو عدة ملفات (PDF, DOCX, DOC, PPTX, XLSX, EPUB, HTML, XML, SQLite/DB, JSON/JSONL.GZ, TXT, CSV, ZIP, GZ, JPG, PNG)" data-en="Choose one or more files (PDF, DOCX, DOC, PPTX, XLSX, EPUB, HTML, XML, SQLite/DB, JSON/JSONL.GZ, TXT, CSV, ZIP, GZ, JPG, PNG)"></label><input id="file" name="file" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.doc,.pptx,.xlsx,.epub,.html,.htm,.xml,.sqlite,.db,.txt,.md,.csv,.json,.jsonl,.zip,.gz,application/pdf,application/json,application/gzip,application/zip,image/png,image/jpeg,image/webp" required></div>
+<label id="ocrRow" class="check-row"><input id="enableOcr" type="checkbox" name="ocr" value="1" checked><span data-ar="تفعيل MedReference AI OCR لاستخراج النصوص من الصور وصفحات PDF الممسوحة ضوئياً" data-en="Enable MedReference AI OCR for images and scanned PDF pages"></span><span id="ocrProTag" class="pro-pill hidden">PRO</span></label>
+<button type="submit" data-ar="رفع ومعالجة وفهرسة الملفات" data-en="Upload, process & index files">رفع ومعالجة وفهرسة الملفات</button>
+</form>
+<div id="afterUploadBar" class="after-upload-bar hidden">
+<button type="button" id="afterUploadClinical" data-ar="فتح صفحة الفحوصات وتقرير الحالة" data-en="Open Labs &amp; Case Report workspace">فتح صفحة الفحوصات وتقرير الحالة</button>
+</div>
+</div>
+<div id="libraryFilters" class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+<input id="libSearch" type="search" style="flex:2;min-width:180px" placeholder="بحث في المكتبة بالتخصص أو الاسم · Search library">
+<select id="libKindFilter" style="flex:1;min-width:130px" aria-label="Content type">
+<option value="" data-ar="كل الأنواع" data-en="All types">كل الأنواع</option>
+<option value="reference" data-ar="مراجع وكتب" data-en="References">مراجع وكتب</option>
+<option value="question_bank" data-ar="بنوك أسئلة" data-en="Question Banks">بنوك أسئلة</option>
+<option value="encyclopedia" data-ar="موسوعات طبية" data-en="Encyclopedias">موسوعات طبية</option>
+</select>
+<label class="check-row" style="margin:0;white-space:nowrap"><input id="libFavOnly" type="checkbox"><span data-ar="المفضلة فقط ★" data-en="Favorites only ★">المفضلة فقط ★</span></label>
+</div>
+<div id="selectedActions" class="hidden" style="margin-top:12px">
+<a class="download hidden" id="original" data-ar="تنزيل الملف الأصلي" data-en="Download original file"></a>
+<details id="manage"><summary data-ar="إدارة الملف المحدد" data-en="Manage selected document"></summary><button id="deleteBook" class="danger" style="width:100%;margin-top:8px" data-ar="حذف الملف المحدد" data-en="Delete selected document">حذف الملف المحدد</button></details>
+</div>
+<hr>
+<div class="doc-group">
+<h3><span class="badge badge-private" data-ar="خاص" data-en="Private"></span><span data-ar="مكتبتي الخاصة (لا يراها غيري)" data-en="My Private Library (only visible to me)"></span></h3>
+<div id="privateDocs" class="doc-list"></div>
+</div>
+<div class="doc-group">
+<h3><span class="badge badge-public" data-ar="عام" data-en="Public"></span><span data-ar="المكتبة الطبية العامة" data-en="Public Medical Library"></span></h3>
+<div id="publicDocs" class="doc-list"></div>
+</div>
+<details id="trashDetails" style="margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+<summary style="cursor:pointer;font-weight:700" data-ar="سلة المحذوفات (استعادة المراجع المحذوفة)" data-en="Trash Bin (Restore Deleted References)">سلة المحذوفات (استعادة المراجع المحذوفة)</summary>
+<div id="trashDocs" class="doc-list" style="margin-top:10px"></div>
+<button type="button" id="refreshTrashBtn" class="secondary" style="margin-top:8px" data-ar="تحديث سلة المحذوفات" data-en="Refresh Trash">تحديث سلة المحذوفات</button>
+</details>
+</div>
+<div id="adminPage" class="hidden">
+<div id="admin">
+<div class="sub-tabs" id="adminSubTabs">
+<button type="button" id="admTabUsers" data-ar="الحسابات وPro" data-en="Accounts &amp; Pro">الحسابات وPro</button>
+<button type="button" id="admTabAnalytics" class="secondary" data-ar="التحليلات وطلبات Pro" data-en="Analytics &amp; Upgrades">التحليلات وطلبات Pro</button>
+<button type="button" id="admTabFeedback" class="secondary" data-ar="تصحيحات الأسئلة" data-en="Question Edits">تصحيحات الأسئلة</button>
+<button type="button" id="admTabSupport" class="secondary" data-ar="الدردشة والدعم" data-en="Support Chat">الدردشة والدعم</button>
+</div>
+<div id="adminUsersBox">
+<p class="muted" data-ar="إدارة حسابات الأطباء والباحثين وتفعيل باقة Pro وفتح أو إغلاق التسجيل الخارجي." data-en="Manage physician and researcher accounts, activate Pro plans, and toggle external registration."></p>
+<div style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+<label class="check-row"><input id="allowRegToggle" type="checkbox"><span data-ar="السماح للمستخدمين الخارجيين بإنشاء حسابات جديدة (طبيب / باحث)" data-en="Allow external users to create new accounts (Doctor / Researcher)"></span></label>
+</div>
+<details style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+<summary style="cursor:pointer;font-weight:700" data-ar="محرك MedReference AI ومراقبة الاستهلاك (للمشرف فقط)" data-en="MedReference AI Engine &amp; Usage Monitor (Admin Only)">محرك MedReference AI ومراقبة الاستهلاك (للمشرف فقط)</summary>
+<div id="adminAiUsageBox" class="stack" style="margin-top:10px;font-size:13px">
+<div class="muted" data-ar="يُعرض استهلاك الحصة المجانية وحالة المحرك للمشرف فقط." data-en="Free-tier usage and engine status are visible to admins only.">يُعرض استهلاك الحصة المجانية وحالة المحرك للمشرف فقط.</div>
+</div>
+<div class="stack" style="margin-top:10px">
+<div class="field"><label for="cfgGeminiModel">Gemini Model (Primary Free Tier)</label><input id="cfgGeminiModel" type="text" dir="ltr" placeholder="gemini-3.5-flash-lite"></div>
+<div class="field"><label for="cfgGeminiOcrModel">Gemini OCR Model</label><input id="cfgGeminiOcrModel" type="text" dir="ltr" placeholder="gemini-3.5-flash-lite"></div>
+<div class="field"><label for="cfgGeminiFreeLimit" data-ar="الحد اليومي للحصة المجانية (إيقاف تلقائي عند الوصول)" data-en="Daily Free-Tier Request Cap (Auto-Halt)">الحد اليومي للحصة المجانية (إيقاف تلقائي عند الوصول)</label><input id="cfgGeminiFreeLimit" type="number" min="1" max="100000" dir="ltr" placeholder="1200"></div>
+<div class="field"><label for="cfgClaudeModel">Claude Model (Disabled at $0)</label><input id="cfgClaudeModel" type="text" dir="ltr" placeholder="claude-3-5-sonnet-latest"></div>
+<div class="field"><label for="cfgOpenaiModel">OpenAI Model (Future Dual-Review · Disabled at $0)</label><input id="cfgOpenaiModel" type="text" dir="ltr" placeholder="gpt-4.1-mini"></div>
+<button type="button" id="saveAiModelsBtn" class="secondary" data-ar="حفظ إعدادات المحرك" data-en="Save AI Engine Settings">حفظ إعدادات المحرك</button>
+</div>
+</details>
+<details id="adminStorageDetails" style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+<summary style="cursor:pointer;font-weight:700" data-ar="مراقبة التخزين والسعة (للمشرف فقط)" data-en="Storage &amp; Capacity Monitor (Admin Only)">مراقبة التخزين والسعة (للمشرف فقط)</summary>
+<div id="adminStorageBox" class="stack" style="margin-top:10px;font-size:13px">
+<div class="muted" data-ar="اضغط تحديث لعرض استهلاك قاعدة البيانات والتخزين الخارجي." data-en="Click Refresh to inspect database and external storage capacity.">اضغط تحديث لعرض استهلاك قاعدة البيانات والتخزين الخارجي.</div>
+</div>
+<button type="button" id="refreshStorageStatsBtn" class="secondary" style="margin-top:8px" data-ar="تحديث إحصائيات التخزين" data-en="Refresh Storage Stats">تحديث إحصائيات التخزين</button>
+</details>
+<details id="adminPlatformDetails" style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+<summary style="cursor:pointer;font-weight:700" data-ar="إدارة المنصة: الاسم والإعلانات والباقات وتفعيل الميزات (للمشرف فقط)" data-en="Platform Control: Branding, Announcements, Plans &amp; Feature Flags (Admin Only)">إدارة المنصة: الاسم والإعلانات والباقات وتفعيل الميزات (للمشرف فقط)</summary>
+<div class="stack" style="margin-top:10px">
+<div class="field"><label for="cfgPlatformName" data-ar="اسم المنصة" data-en="Platform Name">اسم المنصة</label><input id="cfgPlatformName" type="text" maxlength="80" placeholder="MedReference AI"></div>
+<div class="field"><label for="cfgAnnAr" data-ar="إعلان المنصة (عربي)" data-en="Announcement (AR)">إعلان المنصة (عربي)</label><input id="cfgAnnAr" type="text" maxlength="300"></div>
+<div class="field"><label for="cfgAnnEn" data-ar="إعلان المنصة (إنجليزي)" data-en="Announcement (EN)">إعلان المنصة (إنجليزي)</label><input id="cfgAnnEn" type="text" dir="ltr" maxlength="300"></div>
+<label class="check-row"><input id="cfgAnnActive" type="checkbox"><span data-ar="إظهار شريط الإعلان للمستخدمين" data-en="Show announcement banner to users">إظهار شريط الإعلان للمستخدمين</span></label>
+<div class="row" style="gap:8px;flex-wrap:wrap">
+<div class="field" style="flex:1;min-width:130px"><label for="cfgFreeQuota" data-ar="حصة المجاني/يوم" data-en="Free/day">حصة المجاني/يوم</label><input id="cfgFreeQuota" type="number" min="1" max="500" dir="ltr"></div>
+<div class="field" style="flex:1;min-width:130px"><label for="cfgProQuota" data-ar="حصة Pro/يوم" data-en="Pro/day">حصة Pro/يوم</label><input id="cfgProQuota" type="number" min="10" max="5000" dir="ltr"></div>
+</div>
+<div id="adminFeatureFlagsBox" class="row" style="gap:8px;flex-wrap:wrap"></div>
+<div class="row" style="gap:8px;flex-wrap:wrap">
+<button type="button" id="savePlatformCfgBtn" class="secondary" data-ar="حفظ إعدادات المنصة" data-en="Save Platform Config">حفظ إعدادات المنصة</button>
+<button type="button" id="runFtsBackupBtn" class="secondary" data-ar="نسخة احتياطية لفهرس FTS5 ($0)" data-en="Backup FTS5 Snapshot ($0)">نسخة احتياطية لفهرس FTS5 ($0)</button>
+</div>
+<div id="adminSystemHealthBox" class="muted" style="font-size:12.5px;margin-top:6px"></div>
+<div id="adminAuditLogBox" class="stack" style="font-size:12px;margin-top:6px"></div>
+</div>
+</details>
+<div style="margin-top:12px"><input id="userSearch" type="search" aria-label="Search users" placeholder="ابحث ببريد المستخدم لتفعيل Pro · Search user email"></div>
+<div id="usersList" style="margin-top:8px"></div>
+<hr>
+<form id="createUserForm" class="stack" style="margin-top:12px">
+<div class="section-title"><span data-ar="إضافة مستخدم جديد يدوياً" data-en="Create a new account manually"></span></div>
+<div class="field"><label for="newUserEmail" data-ar="البريد الإلكتروني" data-en="Email"></label><input id="newUserEmail" type="email" dir="ltr" required placeholder="doctor@clinic.org"></div>
+<div class="field"><label for="newUserPass" data-ar="كلمة المرور (10+ أحرف)" data-en="Password (10+ chars)"></label><input id="newUserPass" type="password" minlength="10" maxlength="128" required></div>
+<div class="field"><label for="newUserRole" data-ar="الدور" data-en="Role"></label><select id="newUserRole"><option value="doctor" data-ar="طبيب" data-en="Doctor">طبيب</option><option value="researcher" data-ar="باحث" data-en="Researcher">باحث</option><option value="admin" data-ar="مشرف (Admin)" data-en="Admin">مشرف (Admin)</option></select></div>
+<label class="check-row"><input id="newUserPaid" type="checkbox"><span data-ar="تفعيل باقة Pro مباشرةً (200 طلب يومياً + كافة الميزات)" data-en="Activate Pro immediately (200/day + all features)"></span></label>
+<button type="submit" data-ar="إضافة مستخدم" data-en="Create user">إضافة مستخدم</button>
+</form>
+</div>
+<div id="adminAnalyticsBox" class="hidden"></div>
+<div id="adminFeedbackBox" class="hidden"></div>
+<div id="adminSupportBox" class="hidden"></div>
+</div>
+</div>
+<div id="clinicalPage" class="hidden">
+<div class="warning" style="margin-bottom:14px" data-ar="لا تدخل اسم المريض أو رقم هويته أو ملفه. هذه الأداة تنظّم الهستوري والفحص وتفسّر الفحوصات لأطباء البورد والميتنج وتنبه للجرعات الكلوية والكبدية." data-en="Do not enter patient name, ID, or MRN. Organizes history/exam, interprets labs, tracks serial trends, checks renal/hepatic dosing, and exports Morning Meeting .pptx.">لا تدخل اسم المريض أو رقم هويته أو ملفه. هذه الأداة تنظّم الهستوري والفحص وتفسّر الفحوصات لأطباء البورد والميتنج وتنبه للجرعات الكلوية والكبدية.</div>
+<form id="clinicalForm" class="stack">
+<div class="clinical-grid">
+<div class="field">
+<label for="clinicalStyle" data-ar="نوع المخرج المطلوب" data-en="Output format"></label>
+<select id="clinicalStyle">
+<option value="meeting" data-ar="تقرير حالة كامل للميتنج والبورد (هستوري + فحص + فحوصات)" data-en="Board / Morning Meeting Presentation (HPI + Exam + Labs)">تقرير حالة كامل للميتنج والبورد (هستوري + فحص + فحوصات)</option>
+<option value="labs" data-ar="تفسير فحوصات مختصر وتقرير طبي سريع" data-en="Concise Lab Interpretation &amp; Medical Report">تفسير فحوصات مختصر وتقرير طبي سريع</option>
+</select>
+</div>
+<div class="field">
+<label for="clinicalLang" data-ar="لغة التقرير" data-en="Report language"></label>
+<select id="clinicalLang">
+<option value="ar" data-ar="العربية (مع المصطلحات الطبية)" data-en="Arabic (with medical terms)">العربية (مع المصطلحات الطبية)</option>
+<option value="en" data-ar="English (أسلوب البورد والميتنج)" data-en="English (Board Standard)">English (أسلوب البورد والميتنج)</option>
+</select>
+</div>
+</div>
+<div class="field">
+<div class="voice-row">
+<label for="clinicalNotes" data-ar="الهستوري والفحص السريري (اكتب أو أملِ صوتياً حتى لو غير منظّم)" data-en="History &amp; Physical Examination (type or dictate voice notes)"></label>
+<button type="button" id="voiceDictateBtn" class="voice-btn" data-ar="🎙️ إملاء صوتي" data-en="🎙️ Voice Dictate">🎙️ إملاء صوتي</button>
+</div>
+<textarea id="clinicalNotes" class="clinical-notes" maxlength="12000" dir="auto" data-ar-placeholder="مثال: ذكر 58 سنة مدخن، ضيق نفس منذ 3 أيام يزداد عند الاستلقاء، تورم بالقدمين، سكري وضغط منذ 10 سنوات، يأخذ فوروسيميد وميتفورمين. الفحص: BP 150/90، HR 104، SpO2 91%، JVP مرتفع، crackles ثنائية الجانب..." data-en-placeholder="Example: 58M smoker, progressive SOB x3d, orthopnea, LL edema ++, DM/HTN 10y, on furosemide/metformin. Exam: BP 150/90, HR 104, SpO2 91%, raised JVP, bibasal crackles..." placeholder="مثال: ذكر 58 سنة مدخن، ضيق نفس منذ 3 أيام يزداد عند الاستلقاء، تورم بالقدمين، سكري وضغط منذ 10 سنوات، يأخذ فوروسيميد وميتفورمين. الفحص: BP 150/90، HR 104، SpO2 91%، JVP مرتفع، crackles ثنائية الجانب..."></textarea>
+</div>
+<div class="field">
+<label for="clinicalFiles" data-ar="رفع صور أو ملفات الفحوصات (CBC، كيمياء، كلى/كبد، ECG، أشعة — حتى 10 ملفات لمقارنة اليوم وأمس)" data-en="Upload investigation images/files (CBC, Chemistry, Renal/Liver, ECG, Imaging — up to 10 files for serial comparison)"></label>
+<input id="clinicalFiles" name="files" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.docx,.txt,.md,.csv,.json,.jsonl,.gz,application/pdf,image/png,image/jpeg,image/webp">
+<div id="clinicalFileChips" class="file-chips"></div>
+</div>
+<label class="check-row"><input id="clinicalTrends" type="checkbox" checked><span data-ar="تفعيل مقارنة الفحوصات التسلسلية (أمس مقابل اليوم) وتنبيهات الجرعات الكلوية والكبدية" data-en="Enable Serial Lab Trends Comparison (previous vs current) &amp; Renal/Hepatic Dosing Alerts">تفعيل مقارنة الفحوصات التسلسلية (أمس مقابل اليوم) وتنبيهات الجرعات الكلوية والكبدية</span></label>
+<div class="after-upload-bar">
+<button id="clinicalSubmit" type="submit" data-ar="تفسير الفحوصات وإنشاء التقرير المنظّم" data-en="Interpret labs &amp; generate structured report">تفسير الفحوصات وإنشاء التقرير المنظّم</button>
+<button id="clinicalReset" type="button" class="secondary" data-ar="حالة جديدة" data-en="New case">حالة جديدة</button>
+</div>
+</form>
+<div id="clinicalOutput" aria-live="polite"></div>
+</div>
+<div id="comparePage" class="hidden">
+<p class="muted" data-ar="اختر مرجعين أو أكثر للمقارنة وجهاً لوجه: أين يتفقان؟ وأين يختلفان في العتبات الرقمية وخطوط العلاج (موثّق بالاقتباسات)." data-en="Select 2+ references for a side-by-side comparison of consensus vs differences with verified citations."></p>
+<div id="compareRefList" class="ref-checklist" style="margin-bottom:10px"></div>
+<div class="clinical-grid">
+<div class="field"><label for="compareTopic" data-ar="موضوع المقارنة" data-en="Comparison topic"></label><input id="compareTopic" maxlength="500" placeholder="Hypertension target BP / Acute Heart Failure"></div>
+<div class="field"><label for="compareLang" data-ar="اللغة" data-en="Language"></label><select id="compareLang"><option value="ar">العربية</option><option value="en">English</option></select></div>
+</div>
+<button type="button" id="compareRunBtn" style="margin-top:10px" data-ar="مقارنة المراجع وجهاً لوجه" data-en="Compare References Side-by-Side">مقارنة المراجع وجهاً لوجه</button>
+<div id="compareOutput" aria-live="polite" style="margin-top:14px"></div>
+</div>
+<div id="consensusPage" class="hidden">
+<p class="muted" data-ar="الرأي الثاني وإجماع MedReference AI: يولّد ملخصاً طبياً عميقاً ومنظّماً بمستوى البورد من اليسار لليمين (LTR) يميّز بوضوح بين العناوين الرئيسية والفرعية وقوة الأدلة وموثّق من مراجعك." data-en="MedReference AI Second-Opinion Consensus: synthesizes a deep, board-level structured LTR medical summary with distinct Main Headings (H2), Subheadings (H3), and evidence grading grounded in your references."></p>
+<div id="consensusAgentsBox" class="exam-chips"></div>
+<div id="consensusRefList" class="ref-checklist" style="margin-bottom:10px"></div>
+<div class="clinical-grid">
+<div class="field"><label for="consensusTopic" data-ar="الموضوع الطبي للتلخيص العميق" data-en="Medical topic for deep consensus summary"></label><input id="consensusTopic" maxlength="500" dir="ltr" placeholder="e.g. Management of Acute Decompensated Heart Failure"></div>
+<div class="field"><label for="consensusLang" data-ar="لغة الملخص (الكتابة من اليسار LTR)" data-en="Summary language (Left-to-Right LTR)"></label><select id="consensusLang"><option value="en" selected>English (Academic Board LTR)</option><option value="ar">العربية مع المصطلحات الطبية (LTR)</option></select></div>
+</div>
+<button type="button" id="consensusRunBtn" style="margin-top:10px" data-ar="إنشاء ملخص إجماع الوكلاء العميق" data-en="Generate Multi-Agent Consensus Summary">إنشاء ملخص إجماع الوكلاء العميق</button>
+<div id="consensusOutput" aria-live="polite"></div>
+</div>
+<div id="mcqPage" class="hidden">
+<div class="sub-tabs">
+<button type="button" id="mcqTabGen" data-ar="توليد أسئلة بورد من مراجعك" data-en="Generate Board MCQs">توليد أسئلة بورد من مراجعك</button>
+<button type="button" id="mcqTabDue" class="secondary" data-ar="مراجعة الأخطاء (تكرار متباعد)" data-en="Spaced Repetition Due">مراجعة الأخطاء (تكرار متباعد)</button>
+</div>
+<div id="mcqGenPane" class="stack">
+<div id="mcqRefList" class="ref-checklist"></div>
+<div class="clinical-grid">
+<div class="field"><label for="mcqTopic" data-ar="الموضوع الطبي" data-en="Medical topic"></label><input id="mcqTopic" maxlength="500" placeholder="Diabetic Ketoacidosis / Nephrotic Syndrome"></div>
+<div class="field"><label for="mcqCount" data-ar="عدد الأسئلة (1–10)" data-en="Number of MCQs (1–10)"></label><input id="mcqCount" type="number" min="1" max="10" value="5"></div>
+</div>
+<div class="after-upload-bar">
+<button type="button" id="mcqRunBtn" data-ar="توليد أسئلة سيناريو سريري (MCQ)" data-en="Generate Clinical Vignette MCQs">توليد أسئلة سيناريو سريري (MCQ)</button>
+<button type="button" id="mcqAnkiBtn" class="secondary hidden" data-ar="⬇ تصدير بطاقات Anki (.csv)" data-en="⬇ Export Anki Deck (.csv)">⬇ تصدير بطاقات Anki (.csv)</button>
+</div>
+<div id="mcqOutput" aria-live="polite"></div>
+</div>
+<div id="mcqDuePane" class="hidden"></div>
+</div>
+<div id="oscePage" class="hidden">
+<p class="muted" data-ar="محاكي ممتحِن البورد الشفوي (OSCE / Long Case): يناقشك خطوة بخطوة (هستوري ← فحوصات ← تشخيص ← تدبير) ثم يمنحك درجة وتقييماً مفصلاً حسب المرجع." data-en="Interactive AI Board Oral/OSCE Examiner: 4-stage clinical station with final graded checklist grounded in your references."></p>
+<div id="osceSetup" class="stack">
+<div id="osceRefList" class="ref-checklist"></div>
+<div class="clinical-grid">
+<div class="field"><label for="osceTopic" data-ar="موضوع الحالة السريرية" data-en="Case topic"></label><input id="osceTopic" maxlength="300" placeholder="Acute Pancreatitis / Pulmonary Embolism"></div>
+<div class="field"><label for="osceLang" data-ar="لغة الامتحان" data-en="Exam language"></label><select id="osceLang"><option value="ar">العربية</option><option value="en">English</option></select></div>
+</div>
+<button type="button" id="osceStartBtn" data-ar="ابدأ محطة الامتحان الشفوي" data-en="Start Oral / OSCE Station">ابدأ محطة الامتحان الشفوي</button>
+</div>
+<div id="osceActive" class="hidden">
+<div id="osceLog" class="osce-log"></div>
+<textarea id="osceReply" rows="3" dir="auto" placeholder="اكتب إجابتك للممتحِن هنا... / Type your answer to the examiner..."></textarea>
+<div class="after-upload-bar">
+<button type="button" id="osceSendBtn" data-ar="إرسال الإجابة" data-en="Submit answer">إرسال الإجابة</button>
+<button type="button" id="osceFinishBtn" class="secondary" data-ar="إنهاء وإصدار التقييم والدرجة" data-en="Finish &amp; Grade Checklist">إنهاء وإصدار التقييم والدرجة</button>
+<button type="button" id="osceResetBtn" class="secondary" data-ar="حالة جديدة" data-en="New station">حالة جديدة</button>
+</div>
+</div>
+<div id="osceGradeOut" aria-live="polite" style="margin-top:12px"></div>
+</div>
+<div id="calculatorsPage" class="hidden">
+<p class="muted" data-ar="حاسبات طبية مبرمجة بمعادلات دقيقة 100% (بعيداً عن أخطاء الذكاء الاصطناعي) مع إمكانية إدراج النتيجة مباشرةً في تقرير الحالة." data-en="100% deterministic clinical calculators with one-click insert into your Clinical Case report."></p>
+<div id="calcButtons" class="calc-grid"></div>
+<form id="calcForm" class="stack"></form>
+<div id="calcOutput" aria-live="polite"></div>
+</div>
+<div id="library" class="hidden"><input id="filter" type="search" aria-label="Search history" placeholder="بحث في آخر 100 طلب · Search"><div id="history" class="history"></div></div>
+<div id="verify" class="hidden"><p class="muted" data-ar="اختر إجابة لمقارنة اقتباساتها بصفحات ملف PDF الأصلي. تطابق النص لا يضمن صحة الاستنتاج الطبي." data-en="Compare each quote with the original PDF. Matching text does not establish clinical accuracy."></p><select id="records" aria-label="Saved answers"></select><div id="evidence"></div></div>
+<form id="ask" class="stack">
+<div class="field"><label for="output" data-ar="لغة الإجابة" data-en="Output language"></label><select id="output"><option value="ar">العربية</option><option value="en">English</option></select></div>
+<div id="rangeBox" class="field hidden">
+<label for="depth" data-ar="أسلوب التلخيص" data-en="Summary style"></label>
+<select id="depth"><option value="board" data-ar="مراجعة البورد" data-en="Board review">مراجعة البورد</option><option value="quick" data-ar="مراجعة سريعة" data-en="Quick review">مراجعة سريعة</option></select>
+<small class="muted" id="depthNote" data-ar="فروق التشخيص وتفسير الفحوصات وأسباب اختيار العلاج بحسب ما يورده المرجع." data-en="Compare diagnoses, interpret findings and study treatment choices supported by the source."></small>
+<label for="pdfPages" data-ar="صفحات PDF (اختياري)" data-en="PDF pages (optional)"></label>
+<input type="text" dir="ltr" id="pdfPages" maxlength="14" placeholder="12–14">
+<small class="muted" data-ar="اتركه فارغاً للبحث في المرجع. أو حدّد صفحة أو حتى 5 صفحات متتالية حسب عدّاد PDF." data-en="Leave blank to search the book, or select up to 5 consecutive PDF pages."></small>
+</div>
+<div id="slideOptions" class="stack hidden">
+<div id="slideRefPicker" class="ref-picker-box">
+<div class="ref-picker-head">
+<label data-ar="اختر المراجع التي سيُبنى منها العرض التقديمي (مرجع واحد أو عدة مراجع)" data-en="Select references for the presentation (one or more)">اختر المراجع التي سيُبنى منها العرض التقديمي (مرجع واحد أو عدة مراجع)</label>
+<div class="ref-picker-actions">
+<span id="slideRefCount" class="ref-count-pill"></span>
+<button type="button" id="slideSelectAll" class="secondary" data-ar="تحديد الكل" data-en="Select all">تحديد الكل</button>
+<button type="button" id="slideClearAll" class="secondary" data-ar="إلغاء التحديد" data-en="Clear">إلغاء التحديد</button>
+</div>
+</div>
+<div id="slideBooksList" class="ref-checklist"></div>
+<button type="button" id="slideGoRefs" class="secondary hidden" style="margin-top:8px" data-ar="رفع مرجع أو كتاب جديد" data-en="Upload a new reference">رفع مرجع أو كتاب جديد</button>
+</div>
+<div class="field">
+<label for="count" data-ar="الحد الأعلى للشرائح مع الغلاف والمراجع (5–40)" data-en="Maximum slides including cover &amp; references (5–40)">الحد الأعلى للشرائح مع الغلاف والمراجع (5–40)</label>
+<input id="count" type="number" min="5" max="40" value="12" required>
+<small class="muted" data-ar="سيتم إنشاء ملف PowerPoint (.pptx) احترافي وقابل للتعديل بالكامل (عناوين ونقاط ورسومات، مع شريحة مراجع ختامية) وموثّق من المراجع المحددة فقط." data-en="Generates a fully editable PowerPoint (.pptx) with editable titles, bullets, illustrations and a final references slide grounded strictly in your selected references.">سيتم إنشاء ملف PowerPoint (.pptx) احترافي وقابل للتعديل بالكامل (عناوين ونقاط ورسومات، مع شريحة مراجع ختامية) وموثّق من المراجع المحددة فقط.</small>
+</div>
+</div>
+<div class="field"><label for="question" data-ar="السؤال أو الموضوع" data-en="Question or topic">السؤال أو الموضوع</label><textarea id="question" required maxlength="6000" placeholder="e.g. Management of acute severe ulcerative colitis"></textarea></div>
+<button type="button" id="locate" class="secondary hidden" data-ar="بحث في صفحات الكتاب" data-en="Find matching pages"></button>
+<section id="matches" aria-live="polite"></section>
+<button id="send" type="submit" data-ar="إرسال" data-en="Send">إرسال</button>
+<button type="button" id="directAlgoPosterBtn" class="hidden" style="background:linear-gradient(100deg,#0b354d,#0a8b84);color:#fff" data-ar="🧬 إنشاء البوستر الخوارزمي مباشرةً (Algorithm Poster)" data-en="🧬 Generate Clinical Algorithm Poster Directly">🧬 إنشاء البوستر الخوارزمي مباشرةً (Algorithm Poster)</button>
+</form>
+<div id="messages" aria-live="polite"></div>
+<button id="newChat" class="secondary" data-ar="طلب جديد" data-en="New request"></button>
+</article></div>
+<div class="row"><strong id="account"></strong><span class="spacer"></span><button id="logout" class="secondary" data-ar="خروج" data-en="Sign out"></button></div>
+</section>
+<p id="status" class="status" role="status" aria-live="polite"></p>
+<p class="footer-note" data-ar="MedReference AI — نسخة تجريبية خاصة. يجب التحقق من كل إجابة ومصدر طبياً قبل الاستعمال." data-en="MedReference AI — private beta. Every answer and source must be clinically verified before use.">MedReference AI — نسخة تجريبية خاصة. يجب التحقق من كل إجابة ومصدر طبياً قبل الاستعمال.</p>
+</main>
+<button type="button" id="chatFab" class="hidden" aria-label="Support chat">💬 <span data-ar="تواصل معنا" data-en="Support Chat">تواصل معنا</span></button>
+<div id="chatDrawer" class="hidden" role="dialog" aria-label="Support chat">
+<div class="chat-head">
+<strong data-ar="الدردشة المباشرة مع الإدارة" data-en="Direct Chat with Admin">الدردشة المباشرة مع الإدارة</strong>
+<button type="button" id="chatCloseBtn" class="secondary" style="padding:3px 9px;min-height:28px">✕</button>
+</div>
+<div id="chatBody" class="chat-body"></div>
+<form id="chatForm" class="chat-form">
+<input id="chatInput" maxlength="2000" placeholder="اكتب رسالتك أو استفسارك... / Write a message..." required>
+<button type="submit" data-ar="إرسال" data-en="Send">إرسال</button>
+</form>
+</div>
+<div id="feedbackModal" class="hidden" role="dialog" aria-label="Question correction">
+<div class="modal-card stack">
+<div class="row"><strong data-ar="إرسال تعديل أو تصحيح للسؤال" data-en="Suggest Question Edit / Correction">إرسال تعديل أو تصحيح للسؤال</strong><span class="spacer"></span><button type="button" id="fbCloseBtn" class="secondary" style="padding:4px 10px;min-height:30px">✕</button></div>
+<small id="fbQuestionPreview" class="muted"></small>
+<form id="fbForm" class="stack">
+<div class="field"><label for="fbType" data-ar="نوع الملاحظة" data-en="Issue type"></label><select id="fbType"><option value="wrong_key" data-ar="خطأ في مفتاح الإجابة" data-en="Wrong answer key">خطأ في مفتاح الإجابة</option><option value="typo" data-ar="خطأ إملائي / صياغة" data-en="Typo / wording">خطأ إملائي / صياغة</option><option value="explanation" data-ar="تحسين الشرح أو المرجع" data-en="Better explanation / reference">تحسين الشرح أو المرجع</option><option value="wrong_system" data-ar="تغيير الجهاز / القسم" data-en="Wrong system / section">تغيير الجهاز / القسم</option></select></div>
+<div class="field"><label for="fbCorrect" data-ar="الإجابة الصحيحة المقترحة (اختياري)" data-en="Suggested correct answer (optional)"></label><select id="fbCorrect"><option value="" data-ar="بدون تغيير" data-en="No change">بدون تغيير</option><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option><option value="4">E</option></select></div>
+<div class="field"><label for="fbMessage" data-ar="تفاصيل التعديل المقترح" data-en="Correction details"></label><textarea id="fbMessage" rows="3" maxlength="2000" required placeholder="اكتب السبب أو المرجع... / Explain the correction..."></textarea></div>
+<button type="submit" data-ar="إرسال التعديل للمشرف" data-en="Submit Correction to Admin">إرسال التعديل للمشرف</button>
+</form>
+</div>
+</div>
+<div id="adminEditQModal" class="hidden" role="dialog" aria-label="Admin edit question">
+<div class="modal-card stack">
+<div class="row"><strong data-ar="تعديل وتصحيح السؤال (للأدمن فقط)" data-en="Edit Question (Admin Only)">تعديل وتصحيح السؤال (للأدمن فقط)</strong><span class="spacer"></span><button type="button" id="admQCloseBtn" class="secondary" style="padding:4px 10px;min-height:30px">✕</button></div>
+<form id="admQForm" class="stack">
+<input type="hidden" id="admQId">
+<div class="field"><label for="admQStem" data-ar="نص السؤال" data-en="Question stem"></label><textarea id="admQStem" rows="3" maxlength="6000" required></textarea></div>
+<div class="clinical-grid">
+<div class="field"><label for="admQCorrect" data-ar="الإجابة الصحيحة" data-en="Correct answer"></label><select id="admQCorrect"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option><option value="4">E</option><option value="5">F</option></select></div>
+<div class="field"><label for="admQYear" data-ar="السنة" data-en="Year"></label><input id="admQYear" type="number" min="1995" max="2040"></div>
+</div>
+<div class="clinical-grid">
+<div class="field"><label for="admQCat" data-ar="الخانة" data-en="Category"></label><select id="admQCat"><option value="arab_board">البورد العربي</option><option value="yemeni_board">البورد اليمني</option><option value="bank">بنوك الأسئلة</option></select></div>
+<div class="field"><label for="admQSys" data-ar="الجهاز / السيستم" data-en="System"></label><select id="admQSys"><option value="Cardiology">Cardiology</option><option value="Nephrology">Nephrology</option><option value="Hematology">Hematology</option><option value="Pulmonology">Pulmonology</option><option value="Gastroenterology">Gastroenterology</option><option value="Endocrinology">Endocrinology</option><option value="Neurology">Neurology</option><option value="Rheumatology">Rheumatology</option><option value="Infectious Disease">Infectious Disease</option><option value="Dermatology">Dermatology</option><option value="Critical Care & Emergency">Critical Care & Emergency</option><option value="General Internal Medicine">General Internal Medicine</option></select></div>
+</div>
+<div class="field"><label for="admQNote" data-ar="الشرح والمصدر" data-en="Explanation / Note"></label><textarea id="admQNote" rows="3" maxlength="12000"></textarea></div>
+<button type="submit" data-ar="حفظ التعديل فوراً" data-en="Save Changes Now">حفظ التعديل فوراً</button>
+</form>
+</div>
+</div>
+<nav id="bottomNav" class="hidden" aria-label="Main navigation"></nav>
+<script src="/static/medref_core.js?v={{ core_v }}"></script>
+<script src="/static/v1_features.js?v={{ v1_v }}"></script>
+</body></html>

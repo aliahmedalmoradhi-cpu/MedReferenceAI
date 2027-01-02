@@ -2,7 +2,8 @@
 <html lang="ar" dir="rtl" data-ui="modern">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="csrf-token" content="{{ csrf_token() }}"><meta name="theme-color" content="#0e2a47">
+<meta name="csrf-token" content="{{ csrf_token() }}"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#0f323f">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
 <title>MedReference AI</title>
 <link rel="stylesheet" href="/static/medref.css?v={{ css_v }}"></head>
 <body>
@@ -108,19 +109,19 @@
   </div>
   <div class="qb-root-grid" id="qbankRootCards">
     <button type="button" class="qb-big-card" id="qbankCardArab" data-cat="arab_board">
-      <span class="qb-card-icon">🎓</span>
+      <span class="qb-card-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 10 12 5 2 10l10 5 10-5Z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg></span>
       <strong data-ar="البورد العربي" data-en="Arab Board">البورد العربي</strong>
       <small data-ar="الجزء الأول (Part 1) · الجزء الثاني (Part 2)" data-en="Part 1 · Part 2">الجزء الأول (Part 1) · الجزء الثاني (Part 2)</small>
       <span class="qb-count-pill" id="qbCountArab">0</span>
     </button>
     <button type="button" class="qb-big-card" id="qbankCardYemeni" data-cat="yemeni_board">
-      <span class="qb-card-icon">🩺</span>
+      <span class="qb-card-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6 6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6 6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/></svg></span>
       <strong data-ar="البورد اليمني" data-en="Yemeni Board">البورد اليمني</strong>
       <small data-ar="الجزء الأول (Part 1) · الجزء الثاني (Part 2)" data-en="Part 1 · Part 2">الجزء الأول (Part 1) · الجزء الثاني (Part 2)</small>
       <span class="qb-count-pill" id="qbCountYemeni">0</span>
     </button>
     <button type="button" class="qb-big-card" id="qbankCardBanks" data-cat="bank">
-      <span class="qb-card-icon">📚</span>
+      <span class="qb-card-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></svg></span>
       <strong data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</strong>
       <small data-ar="بنوك أسئلة متعددة ومنظمة" data-en="Multiple organized question banks">بنوك أسئلة متعددة ومنظمة</small>
       <span class="qb-count-pill" id="qbCountBanks">0</span>
@@ -133,7 +134,7 @@
     <button id="importTab" class="hidden secondary" data-ar="استيراد PDF قديم" data-en="Legacy PDF"></button>
     <button id="studyTab" class="hidden" data-ar="تدرّب" data-en="Practice"></button>
   </div>
-  <button id="readyTab" class="hidden" style="background:linear-gradient(100deg,#0e3e52,#00766b);color:white;width:100%;margin:8px 0 12px" data-ar="↑  استيراد بنك جاهز  ·  JSON / SQLite / PDF" data-en="↑  Import prepared bank  ·  JSON / SQLite / PDF"></button>
+  <button id="readyTab" class="hidden" style="background:var(--accent);color:white;width:100%;margin:8px 0 12px" data-ar="↑  استيراد بنك جاهز  ·  JSON / SQLite / PDF" data-en="↑  Import prepared bank  ·  JSON / SQLite / PDF"></button>
 </div>
 
 <!-- Step 2A: Board Parts Page (Part 1 & Part 2) -->
@@ -451,7 +452,7 @@
 <div class="field">
 <div class="voice-row">
 <label for="clinicalNotes" data-ar="الهستوري والفحص السريري (اكتب أو أملِ صوتياً حتى لو غير منظّم)" data-en="History &amp; Physical Examination (type or dictate voice notes)"></label>
-<button type="button" id="voiceDictateBtn" class="voice-btn" data-ar="🎙️ إملاء صوتي" data-en="🎙️ Voice Dictate">🎙️ إملاء صوتي</button>
+<button type="button" id="voiceDictateBtn" class="voice-btn" data-ar="إملاء صوتي" data-en="Voice Dictate">إملاء صوتي</button>
 </div>
 <textarea id="clinicalNotes" class="clinical-notes" maxlength="12000" dir="auto" data-ar-placeholder="مثال: ذكر 58 سنة مدخن، ضيق نفس منذ 3 أيام يزداد عند الاستلقاء، تورم بالقدمين، سكري وضغط منذ 10 سنوات، يأخذ فوروسيميد وميتفورمين. الفحص: BP 150/90، HR 104، SpO2 91%، JVP مرتفع، crackles ثنائية الجانب..." data-en-placeholder="Example: 58M smoker, progressive SOB x3d, orthopnea, LL edema ++, DM/HTN 10y, on furosemide/metformin. Exam: BP 150/90, HR 104, SpO2 91%, raised JVP, bibasal crackles..." placeholder="مثال: ذكر 58 سنة مدخن، ضيق نفس منذ 3 أيام يزداد عند الاستلقاء، تورم بالقدمين، سكري وضغط منذ 10 سنوات، يأخذ فوروسيميد وميتفورمين. الفحص: BP 150/90، HR 104، SpO2 91%، JVP مرتفع، crackles ثنائية الجانب..."></textarea>
 </div>
@@ -570,7 +571,7 @@
 <button type="button" id="locate" class="secondary hidden" data-ar="بحث في صفحات الكتاب" data-en="Find matching pages"></button>
 <section id="matches" aria-live="polite"></section>
 <button id="send" type="submit" data-ar="إرسال" data-en="Send">إرسال</button>
-<button type="button" id="directAlgoPosterBtn" class="hidden" style="background:linear-gradient(100deg,#0b354d,#0a8b84);color:#fff" data-ar="🧬 إنشاء البوستر الخوارزمي مباشرةً (Algorithm Poster)" data-en="🧬 Generate Clinical Algorithm Poster Directly">🧬 إنشاء البوستر الخوارزمي مباشرةً (Algorithm Poster)</button>
+<button type="button" id="directAlgoPosterBtn" class="hidden" style="background:var(--accent);color:#fff" data-ar="إنشاء البوستر الخوارزمي مباشرةً (Algorithm Poster)" data-en="Generate Clinical Algorithm Poster Directly">إنشاء البوستر الخوارزمي مباشرةً (Algorithm Poster)</button>
 </form>
 <div id="messages" aria-live="polite"></div>
 <button id="newChat" class="secondary" data-ar="طلب جديد" data-en="New request"></button>
@@ -580,11 +581,11 @@
 <p id="status" class="status" role="status" aria-live="polite"></p>
 <p class="footer-note" data-ar="MedReference AI — نسخة تجريبية خاصة. يجب التحقق من كل إجابة ومصدر طبياً قبل الاستعمال." data-en="MedReference AI — private beta. Every answer and source must be clinically verified before use.">MedReference AI — نسخة تجريبية خاصة. يجب التحقق من كل إجابة ومصدر طبياً قبل الاستعمال.</p>
 </main>
-<button type="button" id="chatFab" class="hidden" aria-label="Support chat">💬 <span data-ar="تواصل معنا" data-en="Support Chat">تواصل معنا</span></button>
+<button type="button" id="chatFab" class="hidden" aria-label="Support chat"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> <span data-ar="تواصل معنا" data-en="Support Chat">تواصل معنا</span></button>
 <div id="chatDrawer" class="hidden" role="dialog" aria-label="Support chat">
 <div class="chat-head">
 <strong data-ar="الدردشة المباشرة مع الإدارة" data-en="Direct Chat with Admin">الدردشة المباشرة مع الإدارة</strong>
-<button type="button" id="chatCloseBtn" class="secondary" style="padding:3px 9px;min-height:28px">✕</button>
+<button type="button" id="chatCloseBtn" class="secondary" style="padding:8px 12px;min-height:44px;min-width:44px">✕</button>
 </div>
 <div id="chatBody" class="chat-body"></div>
 <form id="chatForm" class="chat-form">
