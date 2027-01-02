@@ -1664,3 +1664,33 @@ html[data-ui="modern"] .hub-tile:hover {
     outline: 2px solid Highlight;
   }
 }
+
+/* Tasmeem Pass 2: Single-row mobile header & clean reading measure */
+@media (max-width: 480px) {
+  header,
+  html[data-ui="modern"] header {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 8px 16px;
+  }
+  .brand,
+  html[data-ui="modern"] .brand {
+    font-size: 16px;
+    white-space: nowrap;
+  }
+  .head-actions {
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .head-actions button,
+  html[data-ui="modern"] .head-actions button {
+    padding: 8px 8px;
+    font-size: 12px;
+  }
+}
+
+.message,
+.source p,
+.muted {
+  max-width: 65ch;
+}
