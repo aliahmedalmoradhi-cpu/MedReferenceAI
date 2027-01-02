@@ -809,6 +809,21 @@ Return ONLY valid JSON:
             return "part2"
         return ""
 
+    def _norm_exam_session(raw: str | None) -> str:
+        s = str(raw or "").strip().lower()
+        if not s or s in {"auto", "none", "all"}:
+            return ""
+        compact = s.replace(" ", "").replace("-", "").replace("_", "")
+        if compact in {"session1", "s1", "1", "cycle1", "term1", "may", "april", "apr", "spring", "first"} or any(
+            k in s for k in ("الدورة الأولى", "الدورة الاولى", "دورة 1", "دورة أولى", "دورة اولى", "مايو", "أبريل", "ابريل", "مارس", "يونيو", "session 1", "may", "april", "spring")
+        ):
+            return "session1"
+        if compact in {"session2", "s2", "2", "cycle2", "term2", "october", "oct", "november", "nov", "autumn", "fall", "second"} or any(
+            k in s for k in ("الدورة الثانية", "الدورة الثانيه", "دورة 2", "دورة ثانية", "دورة ثانيه", "أكتوبر", "اكتوبر", "نوفمبر", "ديسمبر", "سبتمبر", "session 2", "october", "november", "autumn")
+        ):
+            return "session2"
+        return str(raw or "").strip()[:40]
+
     @bp.get("/api/exams/summary")
     @require_auth(pro=True)
     def exams_summary(user_row):
@@ -836,6 +851,27 @@ Return ONLY valid JSON:
                 summary[cat][p] += cnt
         return jsonify(summary)
 
+    @bp.get("/api/exams/bank-chapters")
+    @require_auth(pro=True)
+    def exams_bank_chapters(user_row):
+        """Return organized chapters/sections for a specific Question Bank so full-bank uploads browse cleanly by chapter."""
+        bank_raw = (request.args.get("bank") or "").strip()
+        if not bank_raw:
+            return jsonify(error="Bank name is required"), 400
+        category = str(request.args.get("category") or "bank").strip().lower()
+        if category not in VALID_EXAM_CATEGORIES:
+            category = "bank"
+        with db_fn() as conn:
+            chapters = conn.execute(
+                "SELECT COALESCE(NULLIF(chapter,''), NULLIF(system_name,''), NULLIF(subject,''), 'General Internal Medicine') AS chapter, "
+                "count(*) AS total FROM bank_items "
+                "WHERE COALESCE(category,'bank')=%s AND bank=%s "
+                "GROUP BY 1 ORDER BY total DESC, 1 ASC",
+                (category, bank_raw),
+            ).fetchall()
+        total = sum(int(c["total"] or 0) for c in chapters)
+        return jsonify(bank=bank_raw, category=category, total=total, chapters=chapters)
+
     @bp.get("/api/exams/catalog")
     @require_auth(pro=True)
     def exams_catalog(user_row):
@@ -851,9 +887,9 @@ Return ONLY valid JSON:
             part_sql = " AND COALESCE(NULLIF(exam_part,''),'part2')='part2'"
         with db_fn() as conn:
             years = conn.execute(
-                "SELECT exam_year AS year, count(*) AS total FROM bank_items "
+                "SELECT exam_year AS year, COALESCE(exam_session,'') AS session, count(*) AS total FROM bank_items "
                 f"WHERE COALESCE(category,'bank')=%s{part_sql} AND exam_year IS NOT NULL "
-                "GROUP BY exam_year ORDER BY exam_year DESC",
+                "GROUP BY exam_year, COALESCE(exam_session,'') ORDER BY exam_year DESC, session ASC",
                 (category,) + part_args,
             ).fetchall()
             systems = conn.execute(
@@ -867,10 +903,14 @@ Return ONLY valid JSON:
                 f"WHERE COALESCE(category,'bank')=%s{part_sql} GROUP BY bank ORDER BY bank",
                 (category,) + part_args,
             ).fetchall()
+        years_out = [
+            {"year": r["year"], "total": r["total"], **({"session": r["session"]} if r.get("session") else {})}
+            for r in years
+        ]
         return jsonify(
             category=category,
             part=part,
-            years=years,
+            years=years_out,
             systems=systems,
             banks=banks,
             all_systems=[{"id": s, "label": lbl} for s, lbl in MEDICAL_SYSTEMS],
@@ -882,7 +922,11 @@ Return ONLY valid JSON:
         category = str(request.args.get("category") or "arab_board").strip().lower()
         part = _norm_exam_part(request.args.get("part"))
         year_raw = (request.args.get("year") or "").strip()
+        session_raw = request.args.get("session")
+        session_provided = session_raw is not None
+        session_val = _norm_exam_session(session_raw) if session_provided else None
         system_raw = (request.args.get("system") or "").strip()
+        chapter_raw = (request.args.get("chapter") or "").strip()
         bank_raw = (request.args.get("bank") or "").strip()
         subject_raw = (request.args.get("subject") or "").strip()
         topic_raw = (request.args.get("topic") or "").strip()
@@ -892,10 +936,18 @@ Return ONLY valid JSON:
             part_sql = "AND COALESCE(exam_part,'')='part1' "
         elif part == "part2":
             part_sql = "AND COALESCE(NULLIF(exam_part,''),'part2')='part2' "
+        extra_sql = ""
+        extra_args: list = []
+        if session_provided:
+            extra_sql += "AND COALESCE(exam_session,'')=%s "
+            extra_args.append(session_val or "")
+        if chapter_raw:
+            extra_sql += "AND COALESCE(NULLIF(chapter,''), NULLIF(system_name,''), NULLIF(subject,''), 'General Internal Medicine')=%s "
+            extra_args.append(chapter_raw)
         with db_fn() as conn:
             rows = conn.execute(
                 "SELECT id FROM bank_items WHERE COALESCE(category,'bank')=%s "
-                f"{part_sql}"
+                f"{part_sql}{extra_sql}"
                 "AND (%s::int IS NULL OR exam_year=%s) "
                 "AND (%s::text IS NULL OR COALESCE(NULLIF(system_name,''), NULLIF(subject,''), 'General Internal Medicine')=%s) "
                 "AND (%s::text IS NULL OR bank=%s) "
@@ -904,6 +956,7 @@ Return ONLY valid JSON:
                 "ORDER BY COALESCE(exam_year,0) DESC, page, number, id",
                 (
                     category,
+                    *extra_args,
                     year_val, year_val,
                     system_raw or None, system_raw or None,
                     bank_raw or None, bank_raw or None,
@@ -955,16 +1008,20 @@ Return ONLY valid JSON:
             exam_part = "part2"
         year_raw = (request.form.get("exam_year") or "").strip()
         exam_year = int(year_raw) if year_raw.isdecimal() and 1990 <= int(year_raw) <= 2100 else None
+        exam_session = _norm_exam_session(request.form.get("exam_session") or request.form.get("session"))
         system_target = (request.form.get("system_name") or "auto").strip()
         auto_classify = system_target.lower() in {"", "auto", "all"}
         explicit_system = "" if auto_classify else normalize_system_name(system_target)
         bank_name = (request.form.get("bank") or "").strip()[:140]
+        if not exam_session and bank_name:
+            exam_session = _norm_exam_session(bank_name)
         if not bank_name:
             part_lbl = " Part 1" if exam_part == "part1" else (" Part 2" if exam_part == "part2" else "")
+            sess_lbl = " (الدورة الأولى)" if exam_session == "session1" else (" (الدورة الثانية)" if exam_session == "session2" else (f" ({exam_session})" if exam_session else ""))
             if category == "arab_board":
-                bank_name = f"البورد العربي{part_lbl} {exam_year}" if exam_year else (f"البورد العربي{part_lbl} · {explicit_system}" if explicit_system else f"البورد العربي{part_lbl}")
+                bank_name = f"البورد العربي{part_lbl} {exam_year}{sess_lbl}" if exam_year else (f"البورد العربي{part_lbl} · {explicit_system}" if explicit_system else f"البورد العربي{part_lbl}")
             elif category == "yemeni_board":
-                bank_name = f"البورد اليمني{part_lbl} {exam_year}" if exam_year else (f"البورد اليمني{part_lbl} · {explicit_system}" if explicit_system else f"البورد اليمني{part_lbl}")
+                bank_name = f"البورد اليمني{part_lbl} {exam_year}{sess_lbl}" if exam_year else (f"البورد اليمني{part_lbl} · {explicit_system}" if explicit_system else f"البورد اليمني{part_lbl}")
             else:
                 bank_name = "بنك أسئلة طبي"
         default_topic = (request.form.get("topic") or "").strip()[:200]
@@ -976,6 +1033,12 @@ Return ONLY valid JSON:
                 files = [single]
         if not files:
             return jsonify(error="اختر ملفاً واحداً على الأقل (JSON / JSONL.GZ / PDF / صور) / Upload at least one file"), 400
+        if not exam_session:
+            for fobj in files:
+                det_s = _norm_exam_session(fobj.filename)
+                if det_s in {"session1", "session2"}:
+                    exam_session = det_s
+                    break
 
         extracted: list[dict] = []
         for fobj in files[:15]:
@@ -1054,12 +1117,13 @@ Return ONLY valid JSON:
         skipped = 0
         by_system: dict[str, int] = {}
         seen_uids: set[str] = set()
-        insert_sql = """INSERT INTO bank_items(bank,page,stem,choices,correct,note,norm,fingerprint,uid,subject,topic,category,exam_year,system_name,exam_part)
-                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        insert_sql = """INSERT INTO bank_items(bank,page,stem,choices,correct,note,norm,fingerprint,uid,subject,topic,category,exam_year,system_name,exam_part,exam_session,chapter)
+                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                        ON CONFLICT(bank,page,fingerprint) DO UPDATE
                        SET correct=excluded.correct,note=excluded.note,subject=excluded.subject,
                            topic=excluded.topic,category=excluded.category,exam_year=excluded.exam_year,
-                           system_name=excluded.system_name,exam_part=excluded.exam_part
+                           system_name=excluded.system_name,exam_part=excluded.exam_part,
+                           exam_session=excluded.exam_session,chapter=excluded.chapter
                        RETURNING id"""
         with db_fn() as conn:
             use_savepoint = hasattr(conn, "transaction")
@@ -1079,24 +1143,27 @@ Return ONLY valid JSON:
                     yv = int(str(r.get("year") or r.get("exam_year")).strip())
                     if 1990 <= yv <= 2100:
                         q_year = yv
-                hint_sys = explicit_system or str(r.get("system") or r.get("system_name") or r.get("subject") or "").strip()
+                q_session = exam_session or _norm_exam_session(r.get("session") or r.get("exam_session") or r.get("cycle"))
+                hint_sys = explicit_system or str(r.get("chapter") or r.get("section") or r.get("system") or r.get("system_name") or r.get("subject") or "").strip()
                 sys_name = explicit_system if explicit_system else classify_medical_system(stem + " " + " ".join(opts) + " " + note, hint=hint_sys)
                 subj = str(r.get("subject") or sys_name).strip()[:160]
                 top = str(r.get("topic") or default_topic).strip()[:250]
+                raw_chap = str(r.get("chapter") or r.get("section") or "").strip()[:160]
+                chap_name = raw_chap or (sys_name if auto_classify else explicit_system) or subj
                 page_num = max(1, int(r.get("_page") or r.get("page") or idx))
                 norm = bank_norm_fn(stem)
                 if not norm:
                     skipped += 1
                     continue
                 fp = hashlib.sha256((norm + json.dumps(opts, ensure_ascii=False)).encode("utf-8")).hexdigest()
-                uid = str(r.get("uid") or f"{category}-{q_year or 'any'}-{fp[:16]}")[:120]
+                uid = str(r.get("uid") or f"{category}-{q_year or 'any'}-{q_session or 'all'}-{fp[:16]}")[:120]
                 if uid in seen_uids:
                     skipped += 1
                     continue
                 seen_uids.add(uid)
                 insert_params = (
                     bank_name, page_num, stem, Jsonb(opts), correct, note, norm,
-                    fp, uid, subj, top, category, q_year, sys_name, exam_part,
+                    fp, uid, subj, top, category, q_year, sys_name, exam_part, q_session, chap_name,
                 )
                 if use_savepoint:
                     try:
@@ -1106,12 +1173,14 @@ Return ONLY valid JSON:
                         res_row = conn.execute(
                             """UPDATE bank_items
                                SET stem=%s,choices=%s,correct=%s,note=%s,norm=%s,fingerprint=%s,
-                                   subject=%s,topic=%s,category=%s,exam_year=%s,system_name=%s,exam_part=%s
+                                   subject=%s,topic=%s,category=%s,exam_year=%s,system_name=%s,
+                                   exam_part=%s,exam_session=%s,chapter=%s
                                WHERE bank=%s AND uid=%s
                                RETURNING id""",
                             (
                                 stem, Jsonb(opts), correct, note, norm, fp,
-                                subj, top, category, q_year, sys_name, exam_part,
+                                subj, top, category, q_year, sys_name,
+                                exam_part, q_session, chap_name,
                                 bank_name, uid,
                             ),
                         ).fetchone()
@@ -1119,7 +1188,7 @@ Return ONLY valid JSON:
                     res_row = conn.execute(insert_sql, insert_params).fetchone()
                 if res_row:
                     imported += 1
-                    by_system[sys_name] = by_system.get(sys_name, 0) + 1
+                    by_system[chap_name] = by_system.get(chap_name, 0) + 1
 
         return jsonify(
             ok=True,
@@ -1127,6 +1196,7 @@ Return ONLY valid JSON:
             category=category,
             exam_part=exam_part,
             exam_year=exam_year,
+            exam_session=exam_session,
             imported=imported,
             skipped=skipped,
             by_system=by_system,
@@ -1696,9 +1766,12 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
         part = _norm_exam_part(data.get("exam_part") or data.get("part"))
         year_raw = str(data.get("exam_year") or data.get("year") or "").strip()
         year_val = int(year_raw) if year_raw.isdecimal() and 1990 <= int(year_raw) <= 2100 else None
+        has_session = ("exam_session" in data) or ("session" in data)
+        session_val = _norm_exam_session(data.get("exam_session") if "exam_session" in data else data.get("session")) if has_session else None
         system_raw = str(data.get("system_name") or data.get("system") or "").strip()
+        chapter_raw = str(data.get("chapter") or "").strip()
 
-        if not bank_name and year_val is None and not system_raw:
+        if not bank_name and year_val is None and not system_raw and not chapter_raw:
             return jsonify(error="حدد البنك أو السنة أو الموضوع المراد حذفه / Specify bank, year, or topic to delete"), 400
 
         clauses: list[str] = []
@@ -1716,9 +1789,15 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
         if year_val is not None:
             clauses.append("exam_year=%s")
             params.append(year_val)
+        if has_session and year_val is not None:
+            clauses.append("COALESCE(exam_session,'')=%s")
+            params.append(session_val or "")
         if system_raw:
             clauses.append("COALESCE(NULLIF(system_name,''), NULLIF(subject,''), 'General Internal Medicine')=%s")
             params.append(system_raw)
+        if chapter_raw:
+            clauses.append("COALESCE(NULLIF(chapter,''), NULLIF(system_name,''), NULLIF(subject,''), 'General Internal Medicine')=%s")
+            params.append(chapter_raw)
 
         where_sql = " AND ".join(clauses)
         with db_fn() as conn:
@@ -1726,14 +1805,14 @@ Aim for 4-6 distinct Main Headings, each with 2-3 clear Subheadings and crisp, d
                 f"DELETE FROM bank_items WHERE {where_sql} RETURNING id",
                 tuple(params),
             ).fetchall()
-            if bank_name and not year_val and not system_raw:
+            if bank_name and not year_val and not system_raw and not chapter_raw:
                 rem = conn.execute("SELECT 1 FROM bank_items WHERE bank=%s LIMIT 1", (bank_name,)).fetchone()
                 if not rem:
                     conn.execute("DELETE FROM bank_scans WHERE bank=%s", (bank_name,))
         deleted_count = len(deleted_rows)
         if not deleted_count:
             return jsonify(error="لم يُعثر على أسئلة مطابقة للحذف / No matching questions found"), 404
-        return jsonify(ok=True, deleted=deleted_count, bank=bank_name, category=category, exam_part=part, exam_year=year_val, system_name=system_raw)
+        return jsonify(ok=True, deleted=deleted_count, bank=bank_name, category=category, exam_part=part, exam_year=year_val, exam_session=session_val or "", system_name=system_raw, chapter=chapter_raw)
 
     @bp.patch("/api/admin/exams/item/<int:item>")
     @require_auth(admin=True)
