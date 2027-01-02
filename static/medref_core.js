@@ -1530,12 +1530,40 @@
       $(section).classList.toggle('hidden',section!==active)
     }
   }
+  let studyContextKey='';
+  let studyAnswers={};
+  function setStudyContext(key){
+    studyContextKey=String(key||'');
+    studyAnswers={};
+    if(!studyContextKey)return;
+    try{
+      const raw=read('qbsess:'+studyContextKey);
+      if(raw){const parsed=JSON.parse(raw);if(parsed&&typeof parsed==='object')studyAnswers=parsed;}
+    }catch{}
+  }
+  function saveStudyAnswers(){
+    if(!studyContextKey)return;
+    try{
+      const entries=Object.entries(studyAnswers).slice(-600);
+      save('qbsess:'+studyContextKey,JSON.stringify(Object.fromEntries(entries)));
+    }catch{}
+  }
+  function getResumeIndex(ids,key){
+    if(!ids||!ids.length||!key)return 0;
+    const saved=Number(read('qbpos:'+key)||0);
+    if(!saved)return 0;
+    const idx=ids.indexOf(saved);
+    return idx>=0?idx:0;
+  }
+
   async function quizAt(i){
     if(i<0||i>=qids.length)return;
     const rev=++serial,box=$('quiz'),id=qids[i];
     const q=await api('/api/banks/item/'+id);
     if(rev!==serial)return;
-    pos=i;save('bankpos:'+q.bank,String(id));
+    pos=i;
+    save('bankpos:'+q.bank,String(id));
+    if(studyContextKey)save('qbpos:'+studyContextKey,String(id));
 
     const header=node('div','','qz-header');
     const topRow=node('div','','qz-top-row');
@@ -1548,6 +1576,94 @@
     fill.style.width=pct+'%';
     prog.append(fill);
 
+    // Live session score & accuracy bar
+    const scoreBar=node('div','','qz-score-bar');
+    const renderScoreBar=()=>{
+      let rightC=0,wrongC=0;
+      for(const qid of qids){
+        const st=studyAnswers[String(qid)];
+        if(st===1)rightC++;
+        else if(st===0)wrongC++;
+      }
+      const totAns=rightC+wrongC;
+      const acc=totAns?Math.round((rightC/totAns)*100):0;
+      scoreBar.replaceChildren();
+      scoreBar.append(
+        node('span',tr('✓ صحيح: ','✓ Right: ')+rightC,'qz-stat qz-stat-right'),
+        node('span',tr('✕ خطأ: ','✕ Wrong: ')+wrongC,'qz-stat qz-stat-wrong'),
+      );
+      if(totAns){
+        scoreBar.append(node('span',tr('الدقة: ','Accuracy: ')+acc+'%','qz-stat qz-stat-acc'));
+      }
+      if(i>0||totAns>0){
+        const rst=node('button',tr('↺ من البداية','↺ Restart'),'secondary qz-restart-btn');
+        rst.type='button';
+        rst.onclick=run(async()=>{
+          if(totAns>0&&!window.confirm(tr('البدء من السؤال الأول وتصفير نتيجة هذه الجلسة؟','Restart from Question 1 and reset this session score?')))return;
+          studyAnswers={};
+          saveStudyAnswers();
+          if(studyContextKey)save('qbpos:'+studyContextKey,String(qids[0]||''));
+          await quizAt(0);
+        });
+        scoreBar.append(rst);
+      }
+    };
+    renderScoreBar();
+
+    // Quick Question Navigator strip + Jump to Q#
+    const navWrap=node('div','','qz-nav-wrap');
+    const navStrip=node('div','','qz-nav-strip');
+    const totalQ=qids.length;
+    let indices=[];
+    if(totalQ<=50){
+      for(let k=0;k<totalQ;k++)indices.push(k);
+    }else{
+      const startW=Math.max(0,i-14),endW=Math.min(totalQ-1,i+14);
+      const set=new Set([0,totalQ-1]);
+      for(let k=startW;k<=endW;k++)set.add(k);
+      indices=Array.from(set).sort((a,b)=>a-b);
+    }
+    const dotByIdx=new Map();
+    let prevIdx=-1;
+    for(const k of indices){
+      if(prevIdx>=0&&k-prevIdx>1){
+        navStrip.append(node('span','…','qz-nav-ellipsis'));
+      }
+      const qidK=String(qids[k]);
+      const st=studyAnswers[qidK];
+      let cls='qz-nav-dot';
+      if(k===i)cls+=' current';
+      if(st===1)cls+=' right';
+      else if(st===0)cls+=' wrong';
+      const dot=node('button',String(k+1),cls);
+      dot.type='button';
+      dot.setAttribute('aria-label',tr('سؤال ','Question ')+(k+1));
+      dot.onclick=run(async()=>{await quizAt(k);$('quiz').scrollIntoView({behavior:'smooth',block:'start'})});
+      dotByIdx.set(k,dot);
+      navStrip.append(dot);
+      prevIdx=k;
+    }
+    navWrap.append(navStrip);
+    if(totalQ>10){
+      const jForm=node('form','','qz-jump-form');
+      const jIn=document.createElement('input');
+      jIn.type='number';jIn.min='1';jIn.max=String(totalQ);
+      jIn.placeholder=tr('انتقل لرقم #','Go to #');
+      jIn.className='qz-jump-input';
+      jIn.setAttribute('aria-label',tr('الانتقال إلى رقم السؤال','Jump to question number'));
+      const jBtn=node('button',tr('انتقال','Go'),'secondary qz-jump-btn');
+      jBtn.type='submit';
+      jForm.onsubmit=run(async(ev)=>{
+        ev.preventDefault();
+        const n=parseInt(jIn.value,10);
+        if(!Number.isFinite(n)||n<1||n>totalQ)return;
+        await quizAt(n-1);
+        $('quiz').scrollIntoView({behavior:'smooth',block:'start'});
+      });
+      jForm.append(jIn,jBtn);
+      navWrap.append(jForm);
+    }
+
     const chips=node('div','','qz-meta-chips');
     const chapOrSys=q.chapter||q.system_name||q.subject;
     if(chapOrSys)chips.append(node('span',chapOrSys,'qz-chip qz-chip-accent'));
@@ -1556,7 +1672,7 @@
       chips.append(node('span',String(q.exam_year)+sLbl,'qz-chip'));
     }
     if(q.bank)chips.append(node('span',q.bank,'qz-chip qz-chip-muted'));
-    header.append(topRow,prog,chips);
+    header.append(topRow,prog,scoreBar,navWrap,chips);
 
     const stemCard=node('div','','qz-stem-card');
     const stem=node('h3',q.stem,'qz-stem');stem.dir='auto';
@@ -1565,6 +1681,12 @@
     const options=node('div','','qz-options'),feedback=node('div'),pager=node('div','','qz-pager');
     feedback.setAttribute('aria-live','polite');
     box.replaceChildren(header,stemCard,options,feedback,pager);
+
+    // Auto-scroll current dot into view horizontally
+    const curDot=dotByIdx.get(i);
+    if(curDot&&curDot.scrollIntoView){
+      try{curDot.scrollIntoView({behavior:'auto',inline:'center',block:'nearest'});}catch{}
+    }
 
     if(q.scan_count){
       const details=node('details','','qz-scan-box'),summary=node('summary',tr('عرض صفحة السؤال والرسوم','Source page and figures'));
@@ -1583,14 +1705,31 @@
     }
 
     q.choices.forEach((opt,j)=>{
+      const row=node('div','','qz-choice-row');
       const btn=node('button','','secondary option qz-choice');
       btn.type='button';
       btn.dir=/^[\u0600-\u06ff]/.test(opt)?'rtl':'ltr';
       const letter=node('span',String.fromCharCode(65+j),'qz-letter');
       const txt=node('span',opt,'qz-choice-text');
       btn.append(letter,txt);
+      btn.oncontextmenu=(ev)=>{ev.preventDefault();if(!btn.disabled)btn.classList.toggle('eliminated');};
+
+      const elim=node('button','✕','secondary qz-elim-btn');
+      elim.type='button';
+      elim.title=tr('شطب / استبعاد الخيار','Strike out / eliminate choice');
+      elim.setAttribute('aria-label',elim.title);
+      elim.onclick=(ev)=>{
+        ev.stopPropagation();
+        if(btn.disabled)return;
+        btn.classList.toggle('eliminated');
+        elim.classList.toggle('active',btn.classList.contains('eliminated'));
+      };
+
       btn.onclick=run(async()=>{
-        const buttons=Array.from(options.children);buttons.forEach(b=>b.disabled=true);
+        const choiceBtns=Array.from(options.querySelectorAll('.qz-choice'));
+        const elimBtns=Array.from(options.querySelectorAll('.qz-elim-btn'));
+        choiceBtns.forEach(b=>b.disabled=true);
+        elimBtns.forEach(b=>b.disabled=true);
         try{
           const a=await api('/api/banks/item/'+id,'POST',{index:j});
           if(a.correct<0){
@@ -1601,9 +1740,16 @@
             feedback.replaceChildren(node('strong',tr('اخترت ','Selected ')+String.fromCharCode(65+j),'qz-feedback-title'),nt);
             feedback.scrollIntoView({block:'nearest'});return;
           }
-          buttons[a.correct].classList.remove('secondary');
-          buttons[a.correct].classList.add('correct');
-          if(!a.right){btn.classList.remove('secondary');btn.classList.add('wrong');}
+          choiceBtns[a.correct].classList.remove('secondary','eliminated');
+          choiceBtns[a.correct].classList.add('correct');
+          if(!a.right){btn.classList.remove('secondary','eliminated');btn.classList.add('wrong');}
+          studyAnswers[String(id)]=a.right?1:0;
+          saveStudyAnswers();
+          renderScoreBar();
+          if(curDot){
+            curDot.classList.remove('right','wrong');
+            curDot.classList.add(a.right?'right':'wrong');
+          }
           const verdict=a.right
             ? tr('✓ إجابة صحيحة','✓ Correct')+' · '+String.fromCharCode(65+a.correct)
             : tr('✕ إجابة غير صحيحة','✕ Incorrect')+' · '+tr('الصحيح: ','Correct: ')+String.fromCharCode(65+a.correct);
@@ -1616,8 +1762,14 @@
             note,
           );
           feedback.scrollIntoView({block:'nearest'});
-        }catch(e){buttons.forEach(b=>b.disabled=false);throw e}
-      });options.append(btn);
+        }catch(e){
+          choiceBtns.forEach(b=>b.disabled=false);
+          elimBtns.forEach(b=>b.disabled=false);
+          throw e;
+        }
+      });
+      row.append(btn,elim);
+      options.append(row);
     });
 
     for(const [step,label] of [[-1,tr('← السابق','← Previous')],[1,tr('التالي →','Next →')]]){
@@ -2108,6 +2260,8 @@
     loadBanks,
     tab,
     quizAt,
+    setStudyContext,
+    getResumeIndex,
     refreshCurrentQuiz: () => quizAt(pos),
     getCurrentQuizId: () => qids[pos],
     setQids: (ids) => { qids = ids; },
