@@ -1129,11 +1129,13 @@
     showQBankPage("qbankStepParts");
   }
 
-  async function openPracticeForQuestions(title, ids, backTarget) {
+  async function openPracticeForQuestions(title, ids, backTarget, resumeKey) {
     practiceBackTarget = backTarget || "root";
     if ($("qbPracticeTitle")) $("qbPracticeTitle").textContent = title;
     showQBankPage("practice");
     $("quiz").replaceChildren();
+    const ctxKey = resumeKey || title || "default";
+    A().setStudyContext?.(ctxKey);
     A().setQids(ids);
     if (!ids.length) {
       const empty = document.createElement("div");
@@ -1141,7 +1143,8 @@
       empty.textContent = tr("لا توجد أسئلة مطابقة في هذا القسم.", "No matching questions in this section.");
       $("quiz").append(empty);
     } else {
-      await A().quizAt(0);
+      const startIdx = A().getResumeIndex ? A().getResumeIndex(ids, ctxKey) : 0;
+      await A().quizAt(startIdx);
     }
   }
 
@@ -1212,7 +1215,8 @@
         const ids = await A().api("/api/exams/questions?" + new URLSearchParams(params));
         const sessPart = sess ? ` · ${_sessionLabel(sess)}` : "";
         const label = `${_boardLabel(examCategory)} · ${examPart === "part1" ? "Part 1" : "Part 2"} · ${val}${sessPart}`;
-        await openPracticeForQuestions(label, ids, "detail");
+        const rKey = `${examCategory}:${examPart}:${examViewMode}:${val}:${sess}`;
+        await openPracticeForQuestions(label, ids, "detail", rKey);
       });
       const ctx = { category: examCategory, part: examPart };
       if (examViewMode === "year") {
@@ -1300,7 +1304,12 @@
               chapter: entry.chapter,
             }),
           );
-          await openPracticeForQuestions(`${activeBankName} · ${entry.chapter}`, ids, "chapters");
+          await openPracticeForQuestions(
+            `${activeBankName} · ${entry.chapter}`,
+            ids,
+            "chapters",
+            `bank:${activeBankName}:chap:${entry.chapter}`,
+          );
         });
         grid.append(_wrapCard(
           card,
@@ -1426,7 +1435,7 @@
         const ids = await A().api(
           "/api/exams/questions?" + new URLSearchParams({ category: "bank", bank: activeBankName }),
         );
-        await openPracticeForQuestions(activeBankName, ids, "chapters");
+        await openPracticeForQuestions(activeBankName, ids, "chapters", `bank:${activeBankName}:ALL`);
       });
     }
     for (const n of [1, 2]) {
