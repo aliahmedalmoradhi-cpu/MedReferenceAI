@@ -179,6 +179,7 @@
     <form id="qbDetailInlineForm" class="stack">
       <div class="clinical-grid">
         <div class="field" id="qbInlineYearWrap"><label for="qbInlineYear" data-ar="السنة (مثال: 2026)" data-en="Year (e.g. 2026)">السنة (مثال: 2026)</label><input id="qbInlineYear" type="number" min="1995" max="2040" placeholder="2026"></div>
+        <div class="field" id="qbInlineSessionWrap"><label for="qbInlineSession" data-ar="الدورة (دورتان سنوياً)" data-en="Exam Session (2/year)">الدورة (دورتان سنوياً)</label><select id="qbInlineSession"><option value="" data-ar="تلقائي / بدون تحديد دورة" data-en="Auto / None">تلقائي / بدون تحديد دورة</option><option value="session1" data-ar="الدورة الأولى (أبريل / مايو)" data-en="Session 1 (Apr / May)">الدورة الأولى (أبريل / مايو)</option><option value="session2" data-ar="الدورة الثانية (أكتوبر / نوفمبر)" data-en="Session 2 (Oct / Nov)">الدورة الثانية (أكتوبر / نوفمبر)</option></select></div>
         <div class="field" id="qbInlineSystemWrap"><label for="qbInlineSystem" data-ar="الموضوع / السيستم" data-en="Topic / System">الموضوع / السيستم</label><select id="qbInlineSystem"><option value="auto" data-ar="توزيع تلقائي على السيستمات" data-en="Auto-classify across systems">توزيع تلقائي على السيستمات</option><option value="Cardiology">القلب (Cardiology)</option><option value="Nephrology">الكلى (Nephrology)</option><option value="Hematology">الدم (Hematology)</option><option value="Pulmonology">الصدرية (Pulmonology)</option><option value="Gastroenterology">الهضمي والكبد (GI)</option><option value="Endocrinology">الغدد والسكري (Endocrinology)</option><option value="Neurology">الأعصاب (Neurology)</option><option value="Rheumatology">الروماتيزم (Rheumatology)</option><option value="Infectious Disease">المعدية (Infectious Disease)</option><option value="Dermatology">الجلدية (Dermatology)</option><option value="Critical Care & Emergency">العناية والطوارئ (Critical Care)</option><option value="General Internal Medicine">الباطنة العامة (General Medicine)</option></select></div>
         <div class="field"><label for="qbInlineBankName" data-ar="اسم النموذج (اختياري)" data-en="Model / Exam Title (optional)">اسم النموذج (اختياري)</label><input id="qbInlineBankName" maxlength="140" placeholder="نموذج 2026 / دورة أكتوبر"></div>
       </div>
@@ -193,11 +194,25 @@
 <!-- Step 2B: Question Banks Multi-Card Page (+ Admin-only Add Bank Card) -->
 <div id="qbankStepBanksGrid" class="hidden">
   <div class="qb-nav-bar">
-    <button type="button" class="secondary qb-back-btn" id="qbBackFromBanks" data-ar="← رجوع للبنوك" data-en="← Back">← رجوع للبنوك</button>
+    <button type="button" class="secondary qb-back-btn" id="qbBackFromBanks" data-ar="← رجوع" data-en="← Back">← رجوع</button>
     <h2 data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</h2>
     <button type="button" class="hidden" id="qbBanksAdminImport" data-ar="＋ إضافة بنك / نماذج" data-en="＋ Add Bank / Models">＋ إضافة بنك / نماذج</button>
   </div>
   <div id="qbankBanksCards" class="qb-items-grid"></div>
+</div>
+
+<!-- Step 3B: Question Bank Chapters Page (Organized by Chapter / System) -->
+<div id="qbankStepBankChapters" class="hidden">
+  <div class="qb-nav-bar">
+    <button type="button" class="secondary qb-back-btn" id="qbBackFromChapters" data-ar="← رجوع للبنوك" data-en="← Back to Banks">← رجوع للبنوك</button>
+    <h2 id="qbChaptersTitle">بنك الأسئلة</h2>
+    <button type="button" class="hidden" id="qbChaptersAdminImport" data-ar="＋ إضافة ملفات" data-en="＋ Add Files">＋ إضافة ملفات</button>
+  </div>
+  <div class="qb-chapters-toolbar">
+    <span class="qb-count-pill" id="qbChaptersTotal">0</span>
+    <button type="button" class="secondary" id="qbChaptersStudyAll" data-ar="دراسة كل أسئلة البنك" data-en="Study All Questions">دراسة كل أسئلة البنك</button>
+  </div>
+  <div id="qbankChaptersCards" class="qb-items-grid"></div>
 </div>
 
 <!-- Hidden legacy category tab bar kept for backward compatibility -->
@@ -208,7 +223,7 @@
 </div>
 
 <div id="adminMoveBankPanel" class="hidden">
-<div class="qb-nav-bar"><button type="button" class="secondary qb-back-btn" data-qb-home="1" data-ar="← رجوع للبنوك" data-en="← Back">← رجوع للبنوك</button><h2 data-ar="نقل بنك أسئلة من خانة إلى خانة (للأدمن فقط)" data-en="Move Question Bank Between Sections (Admin Only)">نقل بنك أسئلة من خانة إلى خانة (للأدمن فقط)</h2></div>
+<div class="qb-nav-bar"><button type="button" class="secondary qb-back-btn" data-qb-home="1" data-ar="← رجوع" data-en="← Back">← رجوع</button><h2 data-ar="نقل بنك أسئلة من خانة إلى خانة (للأدمن فقط)" data-en="Move Question Bank Between Sections (Admin Only)">نقل بنك أسئلة من خانة إلى خانة (للأدمن فقط)</h2></div>
 <p class="muted" data-ar="انقل أي بنك إلى البورد العربي أو اليمني (Part 1 أو Part 2) أو بنوك الأسئلة مع استخراج السنوات وتوزيع السيستمات تلقائياً." data-en="Move any bank to Arab/Yemeni Board (Part 1 or Part 2) or Question Banks with automatic year extraction &amp; system classification."></p>
 <form id="adminMoveBankForm" class="stack">
 <div class="field"><label for="moveBankSelect" data-ar="اختر البنك المراد نقله" data-en="Select bank to move"></label><select id="moveBankSelect"></select></div>
@@ -226,16 +241,17 @@
 <div id="smartExamImportPanel" class="hidden">
 <div class="qb-nav-bar"><button type="button" class="secondary qb-back-btn" id="qbBackFromImport" data-ar="← رجوع" data-en="← Back">← رجوع</button><h2 data-ar="رفع وإضافة بنك أو أسئلة جديدة" data-en="Smart Exam &amp; Question Importer">رفع وإضافة بنك أو أسئلة جديدة</h2></div>
 <p id="smartImportContext" class="muted" style="font-weight:700"></p>
-<p class="muted" data-ar="ارفع ملف الأسئلة بأي صيغة (JSON / JSONL.GZ / PDF / صور) وحدد البورد والجزء (Part 1 / Part 2) والسنة أو ارفع بنكاً جديداً." data-en="Upload questions in JSON, JSONL.GZ, PDF, or images. Choose Board, Part 1/2, Year, or add a new Question Bank."></p>
+<p class="muted" data-ar="ارفع ملف الأسئلة بأي صيغة (JSON / JSONL.GZ / PDF / صور) وحدد البورد والجزء والدورة والسنة — أو ارفع بنكاً كاملاً وسيُوزَّع تلقائياً على الشباتر." data-en="Upload questions in JSON, JSONL.GZ, PDF, or images. Full question banks are automatically organized into chapters."></p>
 <form id="smartExamImportForm" class="stack">
 <div class="clinical-grid">
 <div class="field"><label for="impCategory" data-ar="التصنيف الرئيسي" data-en="Category"></label><select id="impCategory"><option value="arab_board" data-ar="البورد العربي" data-en="Arab Board">البورد العربي</option><option value="yemeni_board" data-ar="البورد اليمني" data-en="Yemeni Board">البورد اليمني</option><option value="bank" data-ar="بنوك الأسئلة" data-en="Question Banks">بنوك الأسئلة</option></select></div>
 <div class="field"><label for="impPart" data-ar="الجزء (للبورد العربي واليمني)" data-en="Board Part"></label><select id="impPart"><option value="part1" data-ar="Part 1 (الجزء الأول)" data-en="Part 1">Part 1 (الجزء الأول)</option><option value="part2" data-ar="Part 2 (الجزء الثاني)" data-en="Part 2" selected>Part 2 (الجزء الثاني)</option><option value="" data-ar="بدون جزء (بنوك الأسئلة)" data-en="None (Question Banks)">بدون جزء (بنوك الأسئلة)</option></select></div>
 <div class="field"><label for="impYear" data-ar="السنة (اختياري — مثال: 2026)" data-en="Exam Year (optional, e.g. 2026)"></label><input id="impYear" type="number" min="1995" max="2040" placeholder="2026"></div>
+<div class="field"><label for="impSession" data-ar="الدورة (اختياري — دورتان سنوياً)" data-en="Exam Session (optional)"></label><select id="impSession"><option value="" data-ar="تلقائي / بدون تحديد دورة" data-en="Auto / None">تلقائي / بدون تحديد دورة</option><option value="session1" data-ar="الدورة الأولى (أبريل / مايو)" data-en="Session 1 (Apr / May)">الدورة الأولى (أبريل / مايو)</option><option value="session2" data-ar="الدورة الثانية (أكتوبر / نوفمبر)" data-en="Session 2 (Oct / Nov)">الدورة الثانية (أكتوبر / نوفمبر)</option></select></div>
 </div>
 <div class="clinical-grid">
-<div class="field"><label for="impSystem" data-ar="الجهاز / القسم (السيستم)" data-en="Medical System / Section"></label><select id="impSystem"><option value="auto" data-ar="توزيع تلقائي على السيستمات (ذكي)" data-en="Auto-classify across all systems">توزيع تلقائي على السيستمات (ذكي)</option><option value="Cardiology">القلب (Cardiology)</option><option value="Nephrology">الكلى (Nephrology)</option><option value="Hematology">الدم (Hematology)</option><option value="Pulmonology">الصدرية (Pulmonology)</option><option value="Gastroenterology">الهضمي والكبد (GI)</option><option value="Endocrinology">الغدد والسكري (Endocrinology)</option><option value="Neurology">الأعصاب (Neurology)</option><option value="Rheumatology">الروماتيزم (Rheumatology)</option><option value="Infectious Disease">المعدية (Infectious Disease)</option><option value="Dermatology">الجلدية (Dermatology)</option><option value="Critical Care & Emergency">العناية والطوارئ (Critical Care)</option><option value="General Internal Medicine">الباطنة العامة (General Medicine)</option></select></div>
-<div class="field"><label for="impBankName" data-ar="اسم البنك أو النموذج" data-en="Bank / Exam Title"></label><input id="impBankName" maxlength="140" placeholder="البورد العربي 2026 / UWorld / Passmedicine"></div>
+<div class="field"><label for="impSystem" data-ar="الجهاز / الشبتر (تلقائي للشباتر)" data-en="Medical System / Chapter"></label><select id="impSystem"><option value="auto" data-ar="توزيع تلقائي على الشباتر والسيستمات (ذكي)" data-en="Auto-classify across chapters &amp; systems">توزيع تلقائي على الشباتر والسيستمات (ذكي)</option><option value="Cardiology">القلب (Cardiology)</option><option value="Nephrology">الكلى (Nephrology)</option><option value="Hematology">الدم (Hematology)</option><option value="Pulmonology">الصدرية (Pulmonology)</option><option value="Gastroenterology">الهضمي والكبد (GI)</option><option value="Endocrinology">الغدد والسكري (Endocrinology)</option><option value="Neurology">الأعصاب (Neurology)</option><option value="Rheumatology">الروماتيزم (Rheumatology)</option><option value="Infectious Disease">المعدية (Infectious Disease)</option><option value="Dermatology">الجلدية (Dermatology)</option><option value="Critical Care & Emergency">العناية والطوارئ (Critical Care)</option><option value="General Internal Medicine">الباطنة العامة (General Medicine)</option></select></div>
+<div class="field"><label for="impBankName" data-ar="اسم البنك أو المرجع" data-en="Bank / Reference Title"></label><input id="impBankName" maxlength="140" placeholder="البورد العربي 2026 / UWorld / MKSAP / Passmedicine"></div>
 </div>
 <div class="field"><label for="impFiles" data-ar="ملفات الأسئلة (JSON, JSONL, JSONL.GZ, PDF, صور PNG/JPG — حتى 15 ملفاً)" data-en="Question files (JSON, JSONL, JSONL.GZ, PDF, PNG/JPG — up to 15 files)"></label><input id="impFiles" type="file" multiple accept=".json,.jsonl,.gz,.pdf,.png,.jpg,.jpeg,.webp,application/json,application/pdf,image/png,image/jpeg,image/webp" required></div>
 <button type="submit" id="impSubmitBtn" data-ar="استيراد وتصنيف الأسئلة" data-en="Import &amp; Classify Questions">استيراد وتصنيف الأسئلة</button>

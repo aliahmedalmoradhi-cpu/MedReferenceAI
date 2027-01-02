@@ -957,8 +957,10 @@
   let examCategory = "arab_board";
   let examPart = "part2"; // "part1" | "part2"
   let examViewMode = "year"; // "year" | "system"
+  let activeBankName = "";
+  let currentQbPage = "qbankStepRoot";
   let qbankSummaryCache = null;
-  let practiceBackTarget = "root"; // "detail" | "banksGrid" | "root"
+  let practiceBackTarget = "root"; // "detail" | "chapters" | "banksGrid" | "root"
   let currentFeedbackQ = null;
 
   const QB_PAGES = [
@@ -966,6 +968,7 @@
     "qbankStepParts",
     "qbankStepBoardDetail",
     "qbankStepBanksGrid",
+    "qbankStepBankChapters",
     "practice",
     "matching",
     "smartExamImportPanel",
@@ -975,6 +978,7 @@
   ];
 
   function showQBankPage(activeId) {
+    currentQbPage = activeId;
     for (const id of QB_PAGES) {
       $(id)?.classList.toggle("hidden", id !== activeId);
     }
@@ -985,6 +989,12 @@
     return Boolean(A().getUser?.()?.admin);
   }
 
+  function _sessionLabel(sess) {
+    if (sess === "session1") return tr("الدورة الأولى (أبريل / مايو)", "Session 1 (Apr / May)");
+    if (sess === "session2") return tr("الدورة الثانية (أكتوبر / نوفمبر)", "Session 2 (Oct / Nov)");
+    return sess || "";
+  }
+
   let uploadReturn = null;
   function openUploadFor(ctx, returnFn) {
     uploadReturn = returnFn || null;
@@ -992,9 +1002,10 @@
     if ($("impCategory")) $("impCategory").value = cat;
     if ($("impPart")) $("impPart").value = cat === "bank" ? "" : (ctx.part || examPart || "part2");
     if ($("impYear")) $("impYear").value = ctx.year || "";
+    if ($("impSession")) $("impSession").value = ctx.session || "";
     const sel = $("impSystem");
     if (sel) {
-      const v = ctx.system || "auto";
+      const v = ctx.chapter || ctx.system || "auto";
       if (![...sel.options].some((o) => o.value === v)) {
         const o = document.createElement("option");
         o.value = v; o.textContent = v; sel.append(o);
@@ -1005,8 +1016,10 @@
     const parts = [_boardLabel(cat)];
     if (cat !== "bank" && (ctx.part || examPart)) parts.push(_partLabel(ctx.part || examPart));
     if (ctx.year) parts.push(tr("سنة ", "Year ") + ctx.year);
+    if (ctx.session) parts.push(_sessionLabel(ctx.session));
     if (ctx.system) parts.push(ctx.system);
     if (ctx.bank) parts.push(ctx.bank);
+    if (ctx.chapter) parts.push(ctx.chapter);
     const banner = $("smartImportContext");
     if (banner) banner.textContent = tr("الرفع إلى: ", "Uploading to: ") + parts.join(" · ");
     showQBankPage("smartExamImportPanel");
@@ -1026,8 +1039,10 @@
     b.textContent = tr("🗑 حذف", "🗑 Delete");
     b.onclick = A().run(async (e) => {
       e.stopPropagation();
-      const targetName = ctx.bank
-        || (ctx.year ? `${_boardLabel(ctx.category)} · ${_partLabel(ctx.part)} · ${tr("سنة ", "Year ")}${ctx.year}` : "")
+      const sessTxt = ctx.session ? ` · ${_sessionLabel(ctx.session)}` : "";
+      const targetName = (ctx.bank && ctx.chapter ? `${ctx.bank} · ${ctx.chapter}` : "")
+        || ctx.bank
+        || (ctx.year ? `${_boardLabel(ctx.category)} · ${_partLabel(ctx.part)} · ${tr("سنة ", "Year ")}${ctx.year}${sessTxt}` : "")
         || (ctx.system ? `${_boardLabel(ctx.category)} · ${_partLabel(ctx.part)} · ${ctx.system}` : "");
       if (!targetName) return;
       const msg = tr(
@@ -1037,13 +1052,16 @@
       if (!window.confirm(msg)) return;
       b.disabled = true;
       try {
-        await A().api("/api/admin/exams/delete-bank", "POST", {
+        const payload = {
           category: ctx.category || examCategory,
           exam_part: ctx.category === "bank" ? "" : (ctx.part || examPart || ""),
           exam_year: ctx.year || "",
           system_name: ctx.system || "",
           bank: ctx.bank || "",
-        });
+          chapter: ctx.chapter || "",
+        };
+        if (ctx.year && ctx.session !== undefined) payload.exam_session = ctx.session;
+        await A().api("/api/admin/exams/delete-bank", "POST", payload);
         await refreshQBankSummary();
         if (returnFn) await returnFn();
       } finally {
@@ -1169,22 +1187,40 @@
       card.type = "button";
       card.className = "qb-item-card";
       const val = examViewMode === "year" ? String(entry.year) : entry.system;
+      const sess = examViewMode === "year" ? String(entry.session || "") : "";
       const titleEl = document.createElement("strong");
       titleEl.textContent = examViewMode === "year" ? tr(`سنة ${val}`, `Year ${val}`) : val;
+      card.append(titleEl);
+      if (sess) {
+        const sessEl = document.createElement("span");
+        sessEl.className = "qb-session-badge";
+        sessEl.textContent = _sessionLabel(sess);
+        card.append(sessEl);
+      }
       const pill = document.createElement("span");
       pill.className = "qb-count-pill";
       pill.textContent = _qLabel(entry.total);
-      card.append(titleEl, pill);
+      card.append(pill);
       card.onclick = A().run(async () => {
         const params = { category: examCategory, part: examPart };
-        if (examViewMode === "year") params.year = val;
-        else params.system = val;
+        if (examViewMode === "year") {
+          params.year = val;
+          params.session = sess;
+        } else {
+          params.system = val;
+        }
         const ids = await A().api("/api/exams/questions?" + new URLSearchParams(params));
-        const label = `${_boardLabel(examCategory)} · ${examPart === "part1" ? "Part 1" : "Part 2"} · ${val}`;
+        const sessPart = sess ? ` · ${_sessionLabel(sess)}` : "";
+        const label = `${_boardLabel(examCategory)} · ${examPart === "part1" ? "Part 1" : "Part 2"} · ${val}${sessPart}`;
         await openPracticeForQuestions(label, ids, "detail");
       });
       const ctx = { category: examCategory, part: examPart };
-      if (examViewMode === "year") ctx.year = val; else ctx.system = val;
+      if (examViewMode === "year") {
+        ctx.year = val;
+        ctx.session = sess;
+      } else {
+        ctx.system = val;
+      }
       grid.append(_wrapCard(card, ctx, () => openBoardPartDetail(examCategory, examPart)));
     });
 
@@ -1211,9 +1247,69 @@
     }
 
     if ($("qbDetailInlineAddTitle")) {
-      const modeLbl = examViewMode === "year" ? tr("حسب السنوات", "By Years") : tr("حسب المواضيع", "By Topics");
+      const modeLbl = examViewMode === "year" ? tr("حسب السنوات والدورات", "By Years & Sessions") : tr("حسب المواضيع", "By Topics");
       $("qbDetailInlineAddTitle").textContent = `${tr("إضافة نماذج", "Add Models")} · ${_boardLabel(examCategory)} · ${_partLabel(examPart)} · ${modeLbl}`;
     }
+  }
+
+  async function openBankChapters(bankName) {
+    examCategory = "bank";
+    activeBankName = bankName || activeBankName;
+    if (!activeBankName) return openQuestionBanksGrid();
+    if ($("qbChaptersTitle")) $("qbChaptersTitle").textContent = activeBankName;
+    if ($("qbChaptersAdminImport")) {
+      $("qbChaptersAdminImport").classList.toggle("hidden", !_isAdminUser());
+    }
+    const data = await A().api(
+      "/api/exams/bank-chapters?" + new URLSearchParams({ category: "bank", bank: activeBankName }),
+    );
+    const chapters = data.chapters || [];
+    if ($("qbChaptersTotal")) {
+      $("qbChaptersTotal").textContent = tr(
+        `${chapters.length} شبتر · ${data.total || 0} سؤال`,
+        `${chapters.length} Chapters · ${data.total || 0} Qs`,
+      );
+    }
+    const grid = $("qbankChaptersCards");
+    grid.replaceChildren();
+    if (!chapters.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.style.gridColumn = "1 / -1";
+      empty.textContent = tr("لا توجد شباتر أو أسئلة في هذا البنك حالياً.", "No chapters or questions in this bank yet.");
+      grid.append(empty);
+    } else {
+      chapters.forEach((entry) => {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "qb-item-card qb-chapter-card";
+        const icon = document.createElement("span");
+        icon.style.fontSize = "22px";
+        icon.textContent = "📑";
+        const titleEl = document.createElement("strong");
+        titleEl.textContent = entry.chapter;
+        const pill = document.createElement("span");
+        pill.className = "qb-count-pill";
+        pill.textContent = _qLabel(entry.total);
+        card.append(icon, titleEl, pill);
+        card.onclick = A().run(async () => {
+          const ids = await A().api(
+            "/api/exams/questions?" + new URLSearchParams({
+              category: "bank",
+              bank: activeBankName,
+              chapter: entry.chapter,
+            }),
+          );
+          await openPracticeForQuestions(`${activeBankName} · ${entry.chapter}`, ids, "chapters");
+        });
+        grid.append(_wrapCard(
+          card,
+          { category: "bank", bank: activeBankName, chapter: entry.chapter },
+          () => openBankChapters(activeBankName),
+        ));
+      });
+    }
+    showQBankPage("qbankStepBankChapters");
   }
 
   async function openQuestionBanksGrid() {
@@ -1235,16 +1331,14 @@
       icon.textContent = "📘";
       const titleEl = document.createElement("strong");
       titleEl.textContent = entry.bank;
+      const hint = document.createElement("small");
+      hint.className = "muted";
+      hint.textContent = tr("تصفح الشباتر المنظمة ←", "Browse Chapters →");
       const pill = document.createElement("span");
       pill.className = "qb-count-pill";
       pill.textContent = _qLabel(entry.total);
-      card.append(icon, titleEl, pill);
-      card.onclick = A().run(async () => {
-        const ids = await A().api(
-          "/api/exams/questions?" + new URLSearchParams({ category: "bank", bank: entry.bank }),
-        );
-        await openPracticeForQuestions(entry.bank, ids, "banksGrid");
-      });
+      card.append(icon, titleEl, hint, pill);
+      card.onclick = A().run(() => openBankChapters(entry.bank));
       grid.append(_wrapCard(card, { category: "bank", bank: entry.bank }, () => openQuestionBanksGrid()));
     });
 
@@ -1269,13 +1363,31 @@
       lbl.textContent = tr("أضف بنك", "Add Bank");
       const sub = document.createElement("small");
       sub.className = "muted";
-      sub.textContent = tr("للأدمن فقط · رفع بنك جديد", "Admin only · Upload new bank");
+      sub.textContent = tr("رفع ملف كامل وتوزيعه على الشباتر", "Upload full bank & auto-split chapters");
       addCard.append(plus, lbl, sub);
       addCard.onclick = () => openUploadFor({ category: "bank" }, () => openQuestionBanksGrid());
       grid.append(addCard);
     }
 
     showQBankPage("qbankStepBanksGrid");
+  }
+
+  async function goQBankBack() {
+    if (currentQbPage === "practice") {
+      if (practiceBackTarget === "chapters") return openBankChapters(activeBankName);
+      if (practiceBackTarget === "detail") return openBoardPartDetail(examCategory, examPart);
+      if (practiceBackTarget === "banksGrid") return openQuestionBanksGrid();
+      return openQBankRoot();
+    }
+    if (currentQbPage === "qbankStepBankChapters") return openQuestionBanksGrid();
+    if (currentQbPage === "qbankStepBoardDetail") return openBoardParts(examCategory);
+    if (currentQbPage === "qbankStepParts" || currentQbPage === "qbankStepBanksGrid") return openQBankRoot();
+    if (currentQbPage === "smartExamImportPanel") {
+      const f = uploadReturn;
+      uploadReturn = null;
+      return f ? f() : openQBankRoot();
+    }
+    return openQBankRoot();
   }
 
   async function loadExamCategory(cat) {
@@ -1294,21 +1406,27 @@
     if ($("qbBtnPart1")) $("qbBtnPart1").onclick = A().run(() => openBoardPartDetail(examCategory, "part1", "year"));
     if ($("qbBtnPart2")) $("qbBtnPart2").onclick = A().run(() => openBoardPartDetail(examCategory, "part2", "year"));
 
-    // Back buttons
+    // Back buttons (always return to exact previous page)
     if ($("qbBackFromParts")) $("qbBackFromParts").onclick = A().run(() => openQBankRoot());
     if ($("qbBackFromBanks")) $("qbBackFromBanks").onclick = A().run(() => openQBankRoot());
+    if ($("qbBackFromChapters")) $("qbBackFromChapters").onclick = A().run(() => openQuestionBanksGrid());
     if ($("qbBackFromDetail")) $("qbBackFromDetail").onclick = A().run(() => openBoardParts(examCategory));
     if ($("qbBackFromPractice")) {
-      $("qbBackFromPractice").onclick = A().run(async () => {
-        if (practiceBackTarget === "detail") await openBoardPartDetail(examCategory, examPart);
-        else if (practiceBackTarget === "banksGrid") await openQuestionBanksGrid();
-        else await openQBankRoot();
-      });
+      $("qbBackFromPractice").onclick = A().run(() => goQBankBack());
     }
     if ($("qbBackFromImport")) {
-      $("qbBackFromImport").onclick = A().run(async () => {
-        const f = uploadReturn; uploadReturn = null;
-        if (f) await f(); else await openQBankRoot();
+      $("qbBackFromImport").onclick = A().run(() => goQBankBack());
+    }
+    if ($("qbChaptersAdminImport")) {
+      $("qbChaptersAdminImport").onclick = () =>
+        openUploadFor({ category: "bank", bank: activeBankName }, () => openBankChapters(activeBankName));
+    }
+    if ($("qbChaptersStudyAll")) {
+      $("qbChaptersStudyAll").onclick = A().run(async () => {
+        const ids = await A().api(
+          "/api/exams/questions?" + new URLSearchParams({ category: "bank", bank: activeBankName }),
+        );
+        await openPracticeForQuestions(activeBankName, ids, "chapters");
       });
     }
     for (const n of [1, 2]) {
@@ -1333,11 +1451,8 @@
       };
     }
     if ($("qbBanksAdminImport")) {
-      $("qbBanksAdminImport").onclick = () => {
-        if ($("impCategory")) $("impCategory").value = "bank";
-        if ($("impPart")) $("impPart").value = "";
-        showQBankPage("smartExamImportPanel");
-      };
+      $("qbBanksAdminImport").onclick = () =>
+        openUploadFor({ category: "bank" }, () => openQuestionBanksGrid());
     }
     if ($("qbDetailInlineForm")) {
       $("qbDetailInlineForm").onsubmit = A().run(async () => {
@@ -1351,6 +1466,7 @@
           fd.append("category", examCategory);
           fd.append("exam_part", examPart);
           fd.append("exam_year", ($("qbInlineYear")?.value || "").trim());
+          fd.append("exam_session", ($("qbInlineSession")?.value || "").trim());
           fd.append("system_name", $("qbInlineSystem")?.value || "auto");
           fd.append("bank", ($("qbInlineBankName")?.value || "").trim());
           for (const f of files) fd.append("files", f);
@@ -1425,14 +1541,15 @@
           fd.append("category", $("impCategory").value);
           fd.append("exam_part", $("impPart") ? $("impPart").value : "");
           fd.append("exam_year", $("impYear").value.trim());
+          fd.append("exam_session", ($("impSession")?.value || "").trim());
           fd.append("system_name", $("impSystem").value);
           fd.append("bank", $("impBankName").value.trim());
           for (const f of files) fd.append("files", f);
           const res = await A().api("/api/exams/import", "POST", fd);
           const breakdown = Object.entries(res.by_system || {}).map(([k, v]) => `${k}: ${v}`).join(" · ");
           $("smartImportStatus").textContent = tr(
-            `✓ تم استيراد ${res.imported} سؤالاً بنجاح (تم تخطي ${res.skipped}). التوزيع على السيستمات: ${breakdown}`,
-            `✓ Imported ${res.imported} question(s) (skipped ${res.skipped}). Breakdown: ${breakdown}`,
+            `✓ تم استيراد ${res.imported} سؤالاً بنجاح (تم تخطي ${res.skipped}). التوزيع على الشباتر/السيستمات: ${breakdown}`,
+            `✓ Imported ${res.imported} question(s) (skipped ${res.skipped}). Chapters/Systems: ${breakdown}`,
           );
           $("smartExamImportForm").reset();
           await refreshQBankSummary();
@@ -2089,6 +2206,10 @@
       activeHubGroupId = null;
       return false;
     }
+    if (curMode === "banks" && currentQbPage && currentQbPage !== "qbankStepRoot") {
+      A().run(() => goQBankBack())();
+      return true;
+    }
     const g = findGroupForMode(curMode);
     if (g) {
       openNavGroup(g);
@@ -2147,10 +2268,12 @@
       }
     }
 
-    // 3. Update Back button label & Section Sub-Nav pills (only inside actual tools, hidden on hub)
+    // 3. Update Back button label & Section Sub-Nav pills (hidden inside Boards/Banks to remove OSCE/MCQ clutter)
     const backBtn = $("back");
     if (backBtn) {
-      if (activeMode && activeMode !== "home" && activeMode !== "hub" && activeGroup) {
+      if (activeMode === "banks") {
+        backBtn.textContent = tr("→  رجوع", "←  Back");
+      } else if (activeMode && activeMode !== "home" && activeMode !== "hub" && activeGroup) {
         const grpLabel = activeGroup.id === "account"
           ? (isAdmin ? tr("أقسام الإدارة", "Admin Menu") : tr("حسابي", "Account"))
           : tr(activeGroup.ar, activeGroup.en);
@@ -2163,7 +2286,7 @@
     const subNav = $("sectionSubNav");
     if (subNav) {
       subNav.replaceChildren();
-      if (activeMode && activeMode !== "hub" && activeGroup && activeGroup.id !== "account" && activeGroup.modes.length > 1) {
+      if (activeMode && activeMode !== "hub" && activeMode !== "banks" && activeGroup && activeGroup.id !== "account" && activeGroup.modes.length > 1) {
         subNav.classList.remove("hidden");
         for (const m of activeGroup.modes) {
           const pill = document.createElement("button");

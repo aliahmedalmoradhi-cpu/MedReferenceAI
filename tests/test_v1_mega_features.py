@@ -60,13 +60,14 @@ class ExtendedInMemoryDB(InMemoryDB):
             self.bank_items.append(rec)
             return FakeResult([{"id": rec["id"]}])
 
-        if "select exam_year as year, count(*) as total from bank_items" in q_low:
+        if "select exam_year as year," in q_low and "from bank_items" in q_low:
             (cat,) = params
-            counts: dict[int, int] = {}
+            counts: dict[tuple[int, str], int] = {}
             for r in self.bank_items:
                 if (r.get("category") or "bank") == cat and r.get("exam_year") is not None:
-                    counts[r["exam_year"]] = counts.get(r["exam_year"], 0) + 1
-            return FakeResult([{"year": y, "total": t} for y, t in sorted(counts.items(), reverse=True)])
+                    k = (r["exam_year"], r.get("exam_session") or "")
+                    counts[k] = counts.get(k, 0) + 1
+            return FakeResult([{"year": y, "session": s, "total": t} for (y, s), t in sorted(counts.items(), key=lambda x: (-x[0][0], x[0][1]))])
 
         if "as system, count(*) as total from bank_items" in q_low:
             (cat,) = params

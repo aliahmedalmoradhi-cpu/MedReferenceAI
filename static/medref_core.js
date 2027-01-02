@@ -1536,17 +1536,40 @@
     const q=await api('/api/banks/item/'+id);
     if(rev!==serial)return;
     pos=i;save('bankpos:'+q.bank,String(id));
-    const head=node('p',tr('سؤال ','Question ')+(i+1)+' / '+qids.length+' · '+q.bank+' · PDF '+q.page,'muted');
-    if(q.uid || q.subject)head.append(node('div',[q.subject,q.topic,q.printed?'p. '+q.printed:'',q.number?'Q '+q.number:''].filter(Boolean).join(' · ')));
-    const stem=node('h3',q.stem);stem.dir='auto';
-    const options=node('div'),feedback=node('div'),pager=node('div','','pair');
+
+    const header=node('div','','qz-header');
+    const topRow=node('div','','qz-top-row');
+    const counter=node('span',tr('سؤال ','Question ')+(i+1)+' '+tr('من','of')+' '+qids.length,'qz-counter');
+    const pct=Math.round(((i+1)/Math.max(1,qids.length))*100);
+    const pctEl=node('span',pct+'%','qz-pct');
+    topRow.append(counter,pctEl);
+    const prog=node('div','','qz-progress');
+    const fill=node('div','','qz-progress-fill');
+    fill.style.width=pct+'%';
+    prog.append(fill);
+
+    const chips=node('div','','qz-meta-chips');
+    const chapOrSys=q.chapter||q.system_name||q.subject;
+    if(chapOrSys)chips.append(node('span',chapOrSys,'qz-chip qz-chip-accent'));
+    if(q.exam_year){
+      const sLbl=q.exam_session==='session1'?tr(' · الدورة الأولى',' · Session 1'):(q.exam_session==='session2'?tr(' · الدورة الثانية',' · Session 2'):(q.exam_session?' · '+q.exam_session:''));
+      chips.append(node('span',String(q.exam_year)+sLbl,'qz-chip'));
+    }
+    if(q.bank)chips.append(node('span',q.bank,'qz-chip qz-chip-muted'));
+    header.append(topRow,prog,chips);
+
+    const stemCard=node('div','','qz-stem-card');
+    const stem=node('h3',q.stem,'qz-stem');stem.dir='auto';
+    stemCard.append(stem);
+
+    const options=node('div','','qz-options'),feedback=node('div'),pager=node('div','','qz-pager');
     feedback.setAttribute('aria-live','polite');
-    box.replaceChildren(head,stem,options,feedback,pager);
+    box.replaceChildren(header,stemCard,options,feedback,pager);
+
     if(q.scan_count){
-      const details=node('details'),summary=node('summary',tr('عرض صفحة السؤال والرسوم','Source page and figures'));
-      details.style.cssText='padding:12px;background:var(--soft,#edf6f5);margin:12px 0;border-radius:12px;cursor:pointer';
+      const details=node('details','','qz-scan-box'),summary=node('summary',tr('عرض صفحة السؤال والرسوم','Source page and figures'));
       const img=node('img'),nav=node('div','','pair'),prev=node('button','−','secondary'),next=node('button','+','secondary'),label=node('span');
-      img.style.cssText='width:100%;display:block;margin:10px 0;cursor:zoom-in';
+      img.style.cssText='width:100%;display:block;margin:10px 0;cursor:zoom-in;border-radius:8px';
       const wrap=node('div');wrap.style.overflow='auto';wrap.append(img);
       img.onclick=()=>img.style.width=img.style.width==='100%'?'210%':'100%';
       let pg=q.figure||q.page;
@@ -1556,44 +1579,64 @@
       for(const n of [q.page,q.figure].filter(Boolean)){const b=node('button','PDF '+n,'secondary');b.onclick=()=>show(n);details.append(b)}
       details.ontoggle=()=>{if(details.open&&!img.src)show(pg)};
       details.open=!!q.figure||q.review||q.number>100;
-      box.insertBefore(node('small',tr('النص من قراءة آلية. راجع الصورة عند الشك.','OCR transcript. Check the scan if unclear.')),stem);
-      box.insertBefore(details,options)
+      box.insertBefore(details,options);
     }
+
     q.choices.forEach((opt,j)=>{
-      const btn=node('button',String.fromCharCode(65+j)+'. '+opt,'secondary option');btn.dir=/^[\u0600-\u06ff]/.test(opt)?'rtl':'ltr';
+      const btn=node('button','','secondary option qz-choice');
+      btn.type='button';
+      btn.dir=/^[\u0600-\u06ff]/.test(opt)?'rtl':'ltr';
+      const letter=node('span',String.fromCharCode(65+j),'qz-letter');
+      const txt=node('span',opt,'qz-choice-text');
+      btn.append(letter,txt);
       btn.onclick=run(async()=>{
         const buttons=Array.from(options.children);buttons.forEach(b=>b.disabled=true);
         try{
           const a=await api('/api/banks/item/'+id,'POST',{index:j});
           if(a.correct<0){
-            btn.style.outline='2px solid #388caa';feedback.className='box';
-            feedback.replaceChildren(node('strong',tr('اخترت ','Selected ')+String.fromCharCode(65+j)),node('p',tr('لا يوجد مفتاح واضح لهذا السؤال. لم يُحتسب اختيارك صح أو خطأ.','No clear key. This question is ungraded.')),node('p',a.note||''));
-            feedback.scrollIntoView({block:'nearest'});return
+            btn.classList.add('selected');
+            feedback.className='qz-feedback is-neutral';
+            const nt=node('p',a.note||tr('لا يوجد مفتاح واضح لهذا السؤال. لم يُحتسب اختيارك صح أو خطأ.','No clear key. This question is ungraded.'),'qz-feedback-body');
+            nt.dir='auto';
+            feedback.replaceChildren(node('strong',tr('اخترت ','Selected ')+String.fromCharCode(65+j),'qz-feedback-title'),nt);
+            feedback.scrollIntoView({block:'nearest'});return;
           }
-          buttons[a.correct].className='option correct';
-          if(!a.right)btn.className='option wrong';
-          const title=node('strong',q.scan_count?(a.right?tr('اختيارك يطابق النسخة','Matches the study copy'):tr('اختيارك يختلف عن النسخة','Differs from the study copy'))+' · '+String.fromCharCode(65+a.correct):(a.right?tr('إجابة صحيحة','Correct'):tr('إجابة غير صحيحة','Incorrect'))+' · '+tr('مفتاح البنك ','Bank key ')+String.fromCharCode(65+a.correct));
-          const note=node('p',a.note||tr('لا يوجد توضيح مرفق بهذا السؤال في البيانات المحفوظة.','No explanation stored for this question.'));
-          note.dir='auto';feedback.className='box';
-          feedback.replaceChildren(title,node('p',q.bank+' · PDF '+q.page),node('b',tr('ملاحظة المصدر','Source note')),note);
-          feedback.scrollIntoView({block:'nearest'})
+          buttons[a.correct].classList.remove('secondary');
+          buttons[a.correct].classList.add('correct');
+          if(!a.right){btn.classList.remove('secondary');btn.classList.add('wrong');}
+          const verdict=a.right
+            ? tr('✓ إجابة صحيحة','✓ Correct')+' · '+String.fromCharCode(65+a.correct)
+            : tr('✕ إجابة غير صحيحة','✕ Incorrect')+' · '+tr('الصحيح: ','Correct: ')+String.fromCharCode(65+a.correct);
+          const note=node('p',a.note||tr('لا يوجد توضيح مرفق بهذا السؤال حالياً.','No explanation stored for this question.'),'qz-feedback-body');
+          note.dir='auto';
+          feedback.className='qz-feedback '+(a.right?'is-right':'is-wrong');
+          feedback.replaceChildren(
+            node('strong',verdict,'qz-feedback-title'),
+            node('div',tr('الشرح والملاحظة:','Explanation:'),'qz-feedback-label'),
+            note,
+          );
+          feedback.scrollIntoView({block:'nearest'});
         }catch(e){buttons.forEach(b=>b.disabled=false);throw e}
-      });options.append(btn)
+      });options.append(btn);
     });
-    for(const [step,label] of [[-1,tr('السابق','Previous')],[1,tr('التالي','Next')]]){
-      const b=node('button',label,step<0?'secondary':'');b.disabled=i+step<0||i+step>=qids.length;
-      b.onclick=run(async()=>{await quizAt(i+step);$('quiz').scrollIntoView()});pager.append(b)
+
+    for(const [step,label] of [[-1,tr('← السابق','← Previous')],[1,tr('التالي →','Next →')]]){
+      const b=node('button',label,step<0?'secondary':'');b.type='button';b.disabled=i+step<0||i+step>=qids.length;
+      b.onclick=run(async()=>{await quizAt(i+step);$('quiz').scrollIntoView({behavior:'smooth',block:'start'})});pager.append(b);
     }
-    const fbBtn=node('button',tr('✏ إرسال تعديل / تصحيح لهذا السؤال','✏ Suggest Edit / Correction'),'secondary');
-    fbBtn.style.width='100%';fbBtn.style.marginTop='8px';
+
+    const actions=node('div','','qz-footer-actions');
+    const fbBtn=node('button',tr('✏ اقتراح تصحيح','✏ Suggest Edit'),'secondary qz-action-btn');
+    fbBtn.type='button';
     fbBtn.onclick=()=>window.MedRefV1?.openQuestionFeedback?.(q);
-    box.append(fbBtn);
+    actions.append(fbBtn);
     if(meUser?.admin){
-      const admBtn=node('button',tr('🛠 تعديل السؤال والإجابة مباشرةً (للأدمن)','🛠 Edit Question & Key (Admin)'),'');
-      admBtn.style.width='100%';admBtn.style.marginTop='6px';
+      const admBtn=node('button',tr('🛠 تعديل السؤال (أدمن)','🛠 Edit (Admin)'),'secondary qz-action-btn');
+      admBtn.type='button';
       admBtn.onclick=()=>window.MedRefV1?.openAdminEditQuestion?.(q);
-      box.append(admBtn);
+      actions.append(admBtn);
     }
+    box.append(actions);
   }
   let prepared=null,opened='',groups=[];
   $('readyTab').onclick=()=>tab('readyPanel');

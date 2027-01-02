@@ -567,4 +567,70 @@ def test_p12_admin_delete_bank_and_year_with_rbac(monkeypatch):
         conn.execute("DELETE FROM users WHERE email IN ('admin.del@medref.test', 'user.del@medref.test')")
 
 
+def test_p12_board_two_sessions_and_bank_chapters_flow(monkeypatch):
+    """Verify two sessions per year in Board catalog/questions and auto-distributed Question Bank chapters."""
+    import io
+    import json
+    import re
+    import psycopg
+    import app as medref
+
+    PG_TEST_URL = "postgresql://medref_test:medref_test_pw@127.0.0.1:5432/medref_drill_src"
+    monkeypatch.setenv("DB_SSLMODE", "disable")
+    monkeypatch.setenv("ADMIN_EMAIL", "admin.sess@medref.test")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminSessPass!123")
+    medref.close_db_pool()
+    monkeypatch.setattr(medref, "DB_URI", PG_TEST_URL)
+    medref.initialize_database()
+
+    c = medref.app.test_client()
+    h1 = c.get("/").get_data(as_text=True)
+    for elem_id in ("qbankStepBankChapters", "qbBackFromChapters", "qbInlineSession", "impSession"):
+        assert f'id="{elem_id}"' in h1, f"Missing {elem_id}"
+    c1 = re.search(r'name="csrf-token"\s+content="([^"]+)"', h1).group(1)
+    assert c.post("/api/auth", json={"action": "login", "email": "admin.sess@medref.test", "password": "AdminSessPass!123"}, headers={"X-CSRFToken": c1}).status_code == 200
+    h2 = c.get("/").get_data(as_text=True)
+    hdr = {"X-CSRFToken": re.search(r'name="csrf-token"\s+content="([^"]+)"', h2).group(1)}
+
+    # 1. Upload Arab Board 2025 Session 1 and Session 2
+    s1_json = json.dumps([{"stem": "2025 Session 1 STEMI ECG management?", "choices": ["PCI", "Wait"], "answer": "A"}]).encode("utf-8")
+    s2_json = json.dumps([{"stem": "2025 Session 2 Nephrotic syndrome proteinuria?", "choices": ["Biopsy", "NSAIDs"], "answer": "A"}]).encode("utf-8")
+    assert c.post("/api/exams/import", data={"category": "arab_board", "exam_part": "part2", "exam_year": "2025", "exam_session": "session1", "bank": "Arab2025S1Test", "files": [(io.BytesIO(s1_json), "s1.json")]}, content_type="multipart/form-data", headers=hdr).status_code == 200
+    assert c.post("/api/exams/import", data={"category": "arab_board", "exam_part": "part2", "exam_year": "2025", "exam_session": "session2", "bank": "Arab2025S2Test", "files": [(io.BytesIO(s2_json), "s2.json")]}, content_type="multipart/form-data", headers=hdr).status_code == 200
+
+    cat = c.get("/api/exams/catalog?category=arab_board&part=part2").get_json()
+    yrs_2025 = [y for y in cat["years"] if y["year"] == 2025]
+    sessions_2025 = {y.get("session", "") for y in yrs_2025}
+    assert "session1" in sessions_2025 and "session2" in sessions_2025
+
+    q_s1 = c.get("/api/exams/questions?category=arab_board&part=part2&year=2025&session=session1").get_json()
+    q_s2 = c.get("/api/exams/questions?category=arab_board&part=part2&year=2025&session=session2").get_json()
+    assert len(q_s1) >= 1 and len(q_s2) >= 1
+    assert set(q_s1).isdisjoint(set(q_s2))
+
+    # 2. Upload a full Question Bank file -> auto-distributes across chapters
+    full_bank = json.dumps([
+        {"stem": "Acute myocardial infarction with ST elevation troponin?", "choices": ["PCI", "Discharge"], "answer": "A"},
+        {"stem": "Nephrotic syndrome heavy proteinuria low eGFR?", "choices": ["Biopsy", "NSAIDs"], "answer": "A"},
+    ]).encode("utf-8")
+    assert c.post("/api/exams/import", data={"category": "bank", "bank": "MKSAP_Full_Test", "system_name": "auto", "files": [(io.BytesIO(full_bank), "mksap.json")]}, content_type="multipart/form-data", headers=hdr).status_code == 200
+
+    ch_resp = c.get("/api/exams/bank-chapters?category=bank&bank=MKSAP_Full_Test")
+    assert ch_resp.status_code == 200
+    ch_data = ch_resp.get_json()
+    assert ch_data["total"] == 2
+    chap_names = {ch["chapter"] for ch in ch_data["chapters"]}
+    assert "Cardiology" in chap_names and "Nephrology" in chap_names
+
+    cardio_ids = c.get("/api/exams/questions?category=bank&bank=MKSAP_Full_Test&chapter=Cardiology").get_json()
+    assert len(cardio_ids) == 1
+
+    # Cleanup
+    with psycopg.connect(PG_TEST_URL, autocommit=True) as conn:
+        conn.execute("SET search_path TO medref_private")
+        conn.execute("DELETE FROM bank_items WHERE bank IN ('Arab2025S1Test', 'Arab2025S2Test', 'MKSAP_Full_Test')")
+        conn.execute("DELETE FROM users WHERE email='admin.sess@medref.test'")
+
+
+
 

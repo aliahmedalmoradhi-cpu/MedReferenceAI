@@ -744,9 +744,11 @@ def initialize_database():
           ADD COLUMN IF NOT EXISTS wrong_reasons jsonb NOT NULL DEFAULT '{}'::jsonb,
           ADD COLUMN IF NOT EXISTS verification_status text NOT NULL DEFAULT 'unverified',
           ADD COLUMN IF NOT EXISTS verified_citation text NOT NULL DEFAULT '',
-          ADD COLUMN IF NOT EXISTS exam_part text NOT NULL DEFAULT '';
+          ADD COLUMN IF NOT EXISTS exam_part text NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS exam_session text NOT NULL DEFAULT '';
           CREATE INDEX IF NOT EXISTS bank_items_cat_year_sys ON bank_items(category, exam_year, system_name);
           CREATE INDEX IF NOT EXISTS bank_items_cat_part_year ON bank_items(category, exam_part, exam_year);
+          CREATE INDEX IF NOT EXISTS bank_items_cat_part_year_sess ON bank_items(category, exam_part, exam_year, exam_session);
           CREATE INDEX IF NOT EXISTS bank_items_classify_idx ON bank_items(category, subject, chapter, exam_year, source_ref);""")
         # Safe one-time idempotent migration: move any Arab Board bank in Question Banks -> Arab Board Part 2 (by year)
         try:
@@ -1847,7 +1849,7 @@ def register_banks(app,db,require_auth,gemini_request,AIServiceError):
         with db() as c:
             r=c.execute('SELECT * FROM bank_items WHERE id=%s',(item,)).fetchone()
         if not r:abort(404)
-        if request.method=='GET':return jsonify({k:r[k] for k in ['id','bank','page','stem','choices','subject','topic','printed','number','uid','figure','review','scan_count']})
+        if request.method=='GET':return jsonify({k:r.get(k) for k in ['id','bank','page','stem','choices','subject','topic','printed','number','uid','figure','review','scan_count','category','exam_part','exam_year','exam_session','system_name','chapter']})
         index=request.get_json().get('index')
         if type(index)!=int or not 0<=index<len(r['choices']):abort(400)
         return jsonify(correct=r['correct'],note=r['note'],right=None if r['correct']<0 else index==r['correct'])
